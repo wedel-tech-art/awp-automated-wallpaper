@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import fcntl
 import traceback
 
 from PyQt6.QtCore import Qt
@@ -284,6 +285,13 @@ class Bath(QWidget):
         
         return combo
     
+    def _hint_label(self, text: str) -> QLabel:
+        """Small italic hint label for group boxes."""
+        label = QLabel(text)
+        label.setStyleSheet("color: #888; font-size: 10px; font-style: italic;")
+        label.setWordWrap(True)
+        return label    
+    
     def create_label(self, text, width=120):
         """Create a standardized label with fixed width."""
         label = QLabel(text)
@@ -372,7 +380,7 @@ class Bath(QWidget):
         layout.setContentsMargins(15, 10, 15, 10)
         
         # Header
-        header = QLabel("<h1 style='color: #ddd; font-weight: 300; font-size: 24px;'>🛁 Bath</h1>")
+        header = QLabel("<h1 style='color: #ddd; font-weight: 300; font-size: 24px;'>💧 Bath</h1>")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -507,6 +515,12 @@ class Bath(QWidget):
         gen_layout = QVBoxLayout()
         gen_layout.setSpacing(6)
         gen_layout.setContentsMargins(15, 8, 15, 8)
+        
+        # NEW: descriptive hint
+        gen_layout.addWidget(self._hint_label(
+            "Bakes theme files to ~/.themes and ~/.icons. "
+            "Use Apply to activate them, or keep them for later."
+        ))
         
         # Color
         color_row = QHBoxLayout()
@@ -660,6 +674,12 @@ class Bath(QWidget):
         apply_layout = QVBoxLayout()
         apply_layout.setSpacing(6)
         apply_layout.setContentsMargins(15, 8, 15, 8)
+        
+        # NEW: descriptive hint
+        apply_layout.addWidget(self._hint_label(
+            "Applies an existing theme to your desktop. "
+            "Any theme in ~/.themes or ~/.icons and from your system is available."
+        ))
         
         # GTK
         self.apply_gtk_combo = self.create_standard_combo(width=260)
@@ -851,14 +871,14 @@ class Bath(QWidget):
         # Generate button
         if hasattr(self, 'generate_btn') and hasattr(self, 'gen_group'):
             btn_x = self.gen_group.width() - 156
-            btn_y = 145 
+            btn_y = 171 
             self.generate_btn.move(btn_x, btn_y)
             self.generate_btn.raise_()
         
         # Apply button
         if hasattr(self, 'apply_btn') and hasattr(self, 'apply_group'):
             btn_x = self.apply_group.width() - 75
-            btn_y = 145
+            btn_y = 171
             self.apply_btn.move(btn_x, btn_y)
             self.apply_btn.raise_()
     
@@ -1222,7 +1242,50 @@ class Bath(QWidget):
 
         QMessageBox.information(self, "Reset", "All settings reset to initial state")
 
+def _acquire_single_instance_lock(name: str) -> "object":
+    """
+    Acquire an exclusive lock to enforce single-instance behavior.
+
+    Uses fcntl.flock on /dev/shm/awp_{name}.lock. The lock is
+    kernel-managed: released automatically when the process exits
+    (normally or on crash), so no stale-lock handling is needed.
+    The lock file itself persists in /dev/shm (it's an empty marker,
+    0 bytes) and is cleaned up by the logout script's `rm /dev/shm/awp*`.
+
+    If another instance is already running, prints a message to stderr
+    and attempts a desktop notification, then exits with code 0.
+
+    Args:
+        name: Tool name (e.g. "wini", "baker", "bath", "dab", "launcher").
+              Used to derive the lock file path and message text.
+
+    Returns:
+        The open lock file object. Must be kept alive for the process
+        lifetime, or the lock will be released (the file object being
+        garbage-collected releases the flock).
+    """
+
+    lock_path = f"/dev/shm/awp_{name}.lock"
+    lock_file = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (IOError, OSError):
+        title = name.title()
+        msg = f"{title} is already running."
+        print(msg, file=sys.stderr)
+        try:
+            subprocess.run(
+                ["notify-send", title, msg],
+                timeout=2,
+                check=False,
+            )
+        except Exception:
+            pass
+        sys.exit(0)
+    return lock_file
+
 if __name__ == "__main__":
+    lock = _acquire_single_instance_lock("bath")
     app = QApplication([])
     palette = QPalette()
     

@@ -61,23 +61,22 @@ def update_ram_config(full_config_dict: dict):
 # =============================================================================
 # SYSTEM MONITORING (moved from utils.py)
 # =============================================================================
+def _read_meminfo() -> dict:
+    with open('/proc/meminfo', 'r') as f:
+        return {line.split()[0].rstrip(':'): int(line.split()[1]) for line in f}
 
 def get_ram_info():
     """
     Returns RAM information in unified format: 'used|free|totalG'
     """
     try:
-        with open('/proc/meminfo', 'r') as f:
-            mem = {line.split()[0].rstrip(':'): int(line.split()[1]) for line in f}
-        
+        mem = _read_meminfo()
         total = mem['MemTotal'] / 1024 / 1024
         free = mem['MemAvailable'] / 1024 / 1024
-        used = total - free
-        
-        return f"{used:.1f}|{free:.1f}|{total:.1f}G"
-    
+        return f"{total - free:.1f}|{free:.1f}|{total:.1f}G"
     except Exception:
         return "??|??|??G"
+
 
 def get_swap_info():
     """
@@ -85,18 +84,12 @@ def get_swap_info():
     Returns '0.0|0.0|0.0G' if no swap is present.
     """
     try:
-        with open('/proc/meminfo', 'r') as f:
-            mem = {line.split()[0].rstrip(':'): int(line.split()[1]) for line in f}
-        
+        mem = _read_meminfo()
         total = mem.get('SwapTotal', 0) / 1024 / 1024
         free = mem.get('SwapFree', 0) / 1024 / 1024
-        used = total - free
-        
         if total == 0:
             return "0.0|0.0|0.0G"
-        
-        return f"{used:.1f}|{free:.1f}|{total:.1f}G"
-    
+        return f"{total - free:.1f}|{free:.1f}|{total:.1f}G"
     except Exception:
         return "??|??|??G"
 
@@ -113,7 +106,7 @@ def get_mounts_info(paths):
             free = st.f_bavail * st.f_frsize / (1024**3)
             total = st.f_blocks * st.f_frsize / (1024**3)
             result[path] = f"{used:.1f}|{free:.1f}|{total:.1f}G"
-        except Exception:
+        except OSError:
             result[path] = "N/A|N/A|N/A"
     return result
 
@@ -183,6 +176,31 @@ def get_dynamic_mount_labels(target_mounts=None):
     
     return mount_labels
     
+def get_user_mounts() -> list:
+    """
+    Return user-relevant mount points: root, /mnt/*, /media/*, filtered by
+    filesystem type. Used by the HUDs to decide which drives to display.
+
+    Note: swap (partitions, files, zram-as-swap) is NOT here — it lives in
+    /proc/swaps and /proc/meminfo, and is surfaced via get_swap_info().
+    """
+    mounts = []
+    try:
+        with open('/proc/mounts', 'r') as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 3:
+                    _device, mountpoint, fstype = parts[0], parts[1], parts[2]
+                    if fstype in ('ext2', 'ext3', 'ext4', 'xfs', 'btrfs',
+                                  'ntfs', 'vfat', 'exfat', 'f2fs'):
+                        if (mountpoint == '/'
+                                or mountpoint.startswith('/mnt/')
+                                or mountpoint.startswith('/media/')):
+                            mounts.append(mountpoint)
+    except OSError:
+        pass
+    return sorted(mounts)
+
 def get_preset_from_shm():
     """Read the current preset name from RAM-based session state."""
     shm_path = SHM_ACTIVE_PRESET

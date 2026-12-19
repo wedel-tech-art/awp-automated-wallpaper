@@ -23,7 +23,7 @@ import random
 import json
 import subprocess
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageStat
 from pathlib import Path
 from configparser import ConfigParser
 
@@ -45,7 +45,7 @@ from core.constants import (
 )
 from core.config import AWPConfig
 from core.runtime import update_runtime_state, load_index_state, save_index_state
-from core.utils import load_images, sort_images, hex_to_hls
+from core.utils import load_images, sort_images, hex_to_hls, hls_to_hex
 from core.actions import (
     get_ws_key,
     get_current_workspace,
@@ -55,6 +55,7 @@ from core.actions import (
     set_wallpaper,
 )
 from backends import get_backend
+from core.wallpaper import stamp_wallpaper
 from core.printer import get_printer
 
 # Initialize printer
@@ -319,26 +320,31 @@ def _effect_output_path(wallpaper_path: str) -> str:
 
 
 def _save_pil_format_aware(result, output_path: str) -> bool:
-    """
-    Save a PIL image at "good, not paranoid" quality.
-
-    PNG / BMP / TIFF → lossless default
-    JPEG             → q95, no chroma subsampling
-    WebP             → q95
-    AVIF             → handled by the AVIF round-trip in _apply_tint_pil
-
-    Returns:
-        True on success, False on failure.
-    """
     ext = os.path.splitext(output_path)[1].lower()
 
     try:
         if ext in (".png", ".bmp", ".tif", ".tiff"):
             result.save(output_path)
         elif ext in (".jpg", ".jpeg"):
-            result.save(output_path, quality=95, subsampling=0)
+            # JPEG doesn't support alpha — convert to RGB first
+            result.convert("RGB").save(output_path, quality=95, subsampling=0)
         elif ext == ".webp":
-            result.save(output_path, quality=95)
+            # Lossy WebP is always 4:2:0 chroma, which smears colored text. Use lossless.
+            result.convert("RGB").save(output_path, lossless=True, quality=50, method=1)
+        elif ext == ".avif":
+            # PIL can't write AVIF — round-trip via ImageMagick
+            temp_png = "/dev/shm/nav_save_temp.png"
+            result.convert("RGB").save(temp_png, compress_level=1)
+            subprocess.run(
+                ["convert", temp_png]
+                + _imagemagick_quality_flags(output_path)
+                + [output_path],
+                check=True, capture_output=True,
+            )
+            try:
+                os.remove(temp_png)
+            except OSError:
+                pass
         else:
             result.save(output_path)
         return True
@@ -352,22 +358,26 @@ def _imagemagick_quality_flags(output_path: str) -> list:
     Return ImageMagick flags tuned for "good, not paranoid".
 
     PNG / BMP / TIFF → []         (lossless by default)
-    JPEG             → q95, no chroma subsampling
+    JPEG             → q95, no chroma subsampling (1x1 = 4:4:4)
     WebP             → q95
-    AVIF             → q95        (lossless AVIF is slow and huge)
+    AVIF             → q95, chroma 4:4:4
 
     Quality 95 is the standard "visually indistinguishable" threshold
     for lossy formats. Files stay small, encodes stay fast, and there
     is no perceptible difference from lossless for wallpaper use.
+
+    The AVIF `heic:chroma=444` define is required to keep colored text
+    crisp — the default 4:2:0 chroma subsampling smears colored glyphs
+    (the accent color bleeds). Full-resolution chroma (4:4:4) fixes it.
     """
     ext = os.path.splitext(output_path)[1].lower()
 
     if ext in (".jpg", ".jpeg"):
         return ["-quality", "95", "-sampling-factor", "1x1"]
     if ext == ".webp":
-        return ["-quality", "95"]
+        return ["-quality", "50", "-define", "webp:lossless=true", "-define", "webp:method=1"]
     if ext == ".avif":
-        return ["-quality", "95"]
+        return ["-quality", "95", "-define", "heic:chroma=444", "-define", "heic:speed=8"]
     return []
 
 
@@ -474,6 +484,24 @@ def _apply_tint_pil(image_path, target_hex, output_path, target_saturation=None)
                     pass
 
 
+def adjust_stamp_color(accent_hex: str) -> str:
+    """
+    Darken light accents (HLS lightness > 0.6) to a medium-dark shade.
+    Medium/dark accents are returned unchanged.
+
+    No wallpaper analysis — just the accent's own lightness.
+    """
+    from core.utils import hex_to_hls, hls_to_hex
+
+    clean = accent_hex.lstrip('#')
+    h, l, s = hex_to_hls(clean)
+
+    if l > 0.6:
+        l = 0.4
+
+    return f"#{hls_to_hex(h, l, s)}"
+
+
 def apply_effect_preview(effect: str = "sharpen"):
     """
     Apply a temporary effect to the current wallpaper.
@@ -542,6 +570,94 @@ def apply_effect_preview(effect: str = "sharpen"):
     except Exception as e:
         _printer.error(f"Failed to apply effect '{effect}': {e}", backend="nav")
 
+def stamp_current_wallpaper(use_badge: bool = False):
+    """
+    Stamp the current wallpaper with the ws identity block.
+
+    Uses the awp-firma logo (rendered from SVG), the ws accent color
+    (icon_color), and the WSx label + filename. Output goes to
+    ~/awp/nav_files/<stem>.png (PNG, lossless). The original wallpaper
+    is untouched.
+
+    Args:
+        use_badge: If True, keep the full accent color and draw a dark
+                   translucent badge behind the stamp (contrast from the
+                   badge). If False (default), darken light accents for
+                   readability (no badge — text directly on wallpaper).
+    """
+    ctx = load_current_workspace_context()
+    if not ctx:
+        return
+
+    ws_num = ctx["ws_num"]
+    scaling = ctx["config"]["scaling"]
+    wallpaper_path = str(ctx["imgs"][ctx["idx"]])
+
+    if not os.path.isfile(wallpaper_path):
+        _printer.error("Cannot determine current wallpaper path.", backend="nav")
+        return
+
+    # Stamp parameters from the ws config
+    accent_hex = ctx["config"].get("icon_color", "")
+    ws_label = f"WS{ws_num + 1}"
+
+    if not accent_hex:
+        _printer.error("No icon_color for this workspace", backend="nav")
+        return
+    if not accent_hex.startswith("#"):
+        accent_hex = f"#{accent_hex}"
+
+    # Output: nav_files/<original-name>.<original-ext> (same as other effects)
+    output_path = _effect_output_path(wallpaper_path)
+    filename = os.path.basename(output_path)
+
+    try:
+        if use_badge:
+            # Badge mode: full accent, dark panel behind
+            stamp_color = accent_hex
+            badge = True
+        else:
+            # Default mode: darken light accents, no badge
+            stamp_color = adjust_stamp_color(accent_hex)
+            badge = False
+
+        # Decode input (AVIF needs ImageMagick round-trip; others via PIL)
+        src_ext = os.path.splitext(wallpaper_path)[1].lower()
+        temp_decode = None
+        try:
+            if src_ext == ".avif":
+                temp_decode = "/dev/shm/nav_stamp_input.png"
+                subprocess.run(
+                    ["convert", wallpaper_path, temp_decode],
+                    check=True, capture_output=True,
+                )
+                img = Image.open(temp_decode).convert("RGBA")
+            else:
+                img = Image.open(wallpaper_path).convert("RGBA")
+        finally:
+            if temp_decode and os.path.exists(temp_decode):
+                try:
+                    os.remove(temp_decode)
+                except OSError:
+                    pass
+
+        img = stamp_wallpaper(
+            img,
+            ws_logo_path=None,
+            logo_svg_name="awp-firma",
+            ws_label=ws_label,
+            filename=filename,
+            color=stamp_color,
+            badge=badge,
+        )
+        if not _save_pil_format_aware(img, output_path):
+            _printer.error("Failed to save stamped wallpaper", backend="nav")
+            return
+
+        set_wallpaper(ws_num, output_path, scaling)
+        _printer.info(f"Stamped wallpaper -> {output_path}", backend="nav")
+    except Exception as e:
+        _printer.error(f"Stamp failed: {e}", backend="nav")
 
 def park_current():
     """
@@ -573,12 +689,23 @@ def park_current():
 
 def main():
     """Main navigation controller entry point."""
-    allowed = ("next", "prev", "delete", "sharpen", "black", "color", "tint", "park")
-    if len(sys.argv) != 2 or sys.argv[1] not in allowed:
-        _printer.error(f"Usage: {sys.argv[0]} " + " | ".join(allowed), backend="nav")
+    allowed = ("next", "prev", "delete", "sharpen", "black", "color", "tint", "park", "stamp")
+
+    # Parse args: standard `nav.py <command>` or `nav.py stamp --badge`
+    use_badge = False
+    if len(sys.argv) == 2 and sys.argv[1] in allowed:
+        command = sys.argv[1]
+    elif len(sys.argv) == 3 and sys.argv[1] == "stamp" and sys.argv[2] == "--badge":
+        command = "stamp"
+        use_badge = True
+    else:
+        _printer.error(
+            f"Usage: {sys.argv[0]} " + " | ".join(allowed)
+            + "\n  stamp --badge:  keep full accent color, draw a dark badge behind",
+            backend="nav",
+        )
         sys.exit(1)
 
-    command = sys.argv[1]
     os.makedirs(AWP_DIR, exist_ok=True)
 
     # --- EFFECTS ---
@@ -587,6 +714,12 @@ def main():
         apply_effect_preview(command)
         return
 
+    # --- STAMP ---
+    if command == "stamp":
+        _printer.info(f"Stamping wallpaper{' (badge)' if use_badge else ''}...", backend="nav")
+        stamp_current_wallpaper(use_badge=use_badge)
+        return
+    
     # --- PARK ---
     if command == "park":
         _printer.info("Parking wallpaper...", backend="nav")

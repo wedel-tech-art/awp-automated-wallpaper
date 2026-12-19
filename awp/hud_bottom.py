@@ -5,7 +5,13 @@ from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QLabel
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont, QColor, QPainter, QBrush
 from core.constants import RUNTIME_STATE_PATH, AWP_CONFIG_RAM, THEME_CAPABILITIES
-from core.runtime import get_ram_info, get_swap_info, get_mounts_info, get_dynamic_mount_labels
+from core.runtime import (
+    get_ram_info,
+    get_swap_info,
+    get_mounts_info,
+    get_dynamic_mount_labels,
+    get_user_mounts,
+)
 
 class StudioBar(QWidget):
     def __init__(self):
@@ -15,6 +21,7 @@ class StudioBar(QWidget):
             Qt.WindowType.FramelessWindowHint |
             Qt.WindowType.WindowStaysOnTopHint |
             Qt.WindowType.Tool |
+            Qt.WindowType.WindowTransparentForInput |
             Qt.WindowType.X11BypassWindowManagerHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -55,36 +62,17 @@ class StudioBar(QWidget):
         # ============================================================
         # USER-RELEVANT MOUNTS
         # ============================================================
-        self.target_mounts = self.get_user_mounts()
+        self.target_mounts = get_user_mounts()
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.update_ui)
         self.timer.start(3000)
         self.update_ui()
 
-    def get_user_mounts(self):
-        """Get user-relevant mounts (root + /mnt/* + /media/*)."""
-        mounts = []
-        try:
-            with open('/proc/mounts', 'r') as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 3:
-                        device, mountpoint, fstype = parts[0], parts[1], parts[2]
-                        if fstype in ['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'ntfs', 'vfat', 'exfat', 'f2fs']:
-                            # Only show root, /mnt/*, /media/*
-                            if (mountpoint == '/' or 
-                                mountpoint.startswith('/mnt/') or 
-                                mountpoint.startswith('/media/')):
-                                mounts.append(mountpoint)
-        except:
-            pass
-        return sorted(mounts)
-
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QBrush(QColor(0, 0, 0, 160)))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 205)))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(self.rect(), self._r, self._r)
 

@@ -23,7 +23,8 @@ import subprocess
 import colorsys
 from pathlib import Path
 
-from PIL import Image, ImageStat
+from functools import lru_cache
+from PIL import Image, ImageStat, ImageDraw, ImageFont
 
 from core.constants import (
     WALLPAPER_SVG_TEMPLATES,
@@ -46,21 +47,41 @@ _printer = get_printer()
 # NAMING
 # =============================================================================
 
-def compute_wallpaper_name(hex_color: str, style_id: str) -> str:
+def _build_filename(template_data: dict, mode: str | None, hue: int, clean_hex: str) -> str:
     """
-    Compute the wallpaper filename for a given color and wallpaper style.
+    Build the output filename from template + render mode.
 
-    Formula:
-        {filename_prefix}-{hue:03d}-{hex}.png
+    Naming scheme (additive prefix):
+        base:           {bg}-{hue}-{hex}.png
+        + logo:         {logo}-{bg}-{hue}-{hex}.png
+        + stamp:        {logo}-stamp-{bg}-{hue}-{hex}.png
+        + stamp-badge:  {logo}-stamp-badge-{bg}-{hue}-{hex}.png
+        embedded+stamp: stamp-{bg}-{hue}-{hex}.png
 
-    This is the canonical naming function. Any tool that needs to predict
-    or reconstruct a wallpaper filename should call this.
+    mode: None (logo or embedded) | "stamp" | "clean"
     """
+    bg = template_data.get("filename_bg", "awp-center")
+    logo = template_data.get("filename_logo")
+
+    parts = []
+    if mode == "clean":
+        parts.append(bg)
+    elif mode in ("stamp", "stamp-badge"):
+        if logo:
+            parts.append(logo)
+        parts.append(mode)          # "stamp" or "stamp-badge"
+        parts.append(bg)
+    else:  # logo mode or embedded
+        if logo:
+            parts.append(logo)
+        parts.append(bg)
+
+    return f"{'-'.join(parts)}-{hue:03d}-{clean_hex}.png"
+
+def compute_wallpaper_name(hex_color: str, style_id: str, mode: str | None = None) -> str:
     template_data = WALLPAPER_SVG_TEMPLATES.get(style_id)
     if not template_data:
         return "(unavailable)"
-
-    filename_prefix = template_data.get("filename_prefix", "awp-center")
 
     clean_hex = hex_color.lstrip('#')
     try:
@@ -73,8 +94,208 @@ def compute_wallpaper_name(hex_color: str, style_id: str) -> str:
     h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
     target_hue_deg = int(h * 360)
 
-    return f"{filename_prefix}-{target_hue_deg:03d}-{clean_hex}.png"
+    return _build_filename(template_data, mode, target_hue_deg, clean_hex)
 
+@lru_cache(maxsize=1)
+def resolve_stamp_font() -> str:
+    """
+    Find a bold font for stamping. Prefers Source Code Pro, falls back
+    through fontconfig's defaults. Returns empty string if nothing works
+    (caller should use ImageFont.load_default()).
+    """
+    for family in ("Source Code Pro", "monospace", "sans-serif"):
+        try:
+            out = subprocess.run(
+                ["fc-match", f"{family}:bold", "-f", "%{file}"],
+                capture_output=True, text=True, timeout=2,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            break
+    # Hardcoded fallbacks for systems without fc-match
+    for p in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+    ):
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def render_svg_logo(svg_name: str, color: str, size: int = 48) -> "Image.Image | None":
+    """
+    Render an SVG template from SVG_TEMPLATES in the given color, at the
+    given size. Returns a PIL Image (RGBA), or None on failure.
+
+    Uses rsvg-convert (same renderer as generate_wallpaper).
+    """
+    svg = SVG_TEMPLATES.get(svg_name)
+    if not svg:
+        return None
+
+    svg_content = svg.replace("{{COLOR}}", color)
+
+    temp_svg = "/dev/shm/awp_stamp_logo.svg"
+    temp_png = "/dev/shm/awp_stamp_logo.png"
+
+    try:
+        with open(temp_svg, "w") as f:
+            f.write(svg_content)
+
+        subprocess.run(
+            ["rsvg-convert", "-w", str(size), "-h", str(size),
+             temp_svg, "-o", temp_png],
+            check=True, capture_output=True,
+        )
+
+        return Image.open(temp_png).convert("RGBA")
+    except Exception as e:
+        _printer.warning(f"render_svg_logo failed for {svg_name}: {e}")
+        return None
+    finally:
+        for p in (temp_svg, temp_png):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def _apply_stamp(output_png, logo_png, stamp, color):
+    """
+    Stamp [logo] WSx / divider / filename onto an already-written PNG.
+
+    logo_png: path to the brand logo PNG (rendered by the caller), or None
+              for embedded backgrounds where the logo is already in the image.
+    stamp:    dict with "ws_label" (e.g. "WS3").
+    """
+    try:
+        img = Image.open(output_png).convert("RGBA")
+        img = stamp_wallpaper(
+            img,
+            ws_logo_path=logo_png,
+            ws_label=stamp["ws_label"],
+            filename=output_png.name,
+            color=color,
+            badge=bool(stamp.get("badge", False)),
+        )
+        img.convert("RGB").save(output_png, "PNG")
+    except Exception as e:
+        _printer.warning(f"Stamp failed for {output_png.name}: {e}")
+
+def stamp_wallpaper(
+    img: Image.Image,
+    ws_label: str,
+    ws_logo_path: str,
+    filename: str,
+    color: str,
+    margin: int = 40,
+    font_size: int = 20,
+    logo_size: int = 48,
+    logo_svg_name: str | None = None,   # NEW: if set, render logo from SVG
+    # badge options
+    badge: bool = False,
+    badge_color: str = "#1F1D2E",
+    badge_alpha: int = 140,
+    badge_padding: int = 12,
+    badge_radius: int = 10,
+) -> Image.Image:
+    """
+    Draw [ws logo] WSx / divider / filename at bottom-left of `img`.
+
+    If badge=True, it'll draw a dark translucent rounded panel
+    behind the stamp content.
+    """
+    draw = ImageDraw.Draw(img)
+    W, H = img.size
+
+    font_file = resolve_stamp_font()
+    if font_file:
+        font = ImageFont.truetype(font_file, font_size)
+    else:
+        font = ImageFont.load_default()
+
+    # Load logo (SVG first if requested, else the PNG)
+    logo = None
+    if logo_svg_name:
+        logo = render_svg_logo(logo_svg_name, color, logo_size)
+    elif ws_logo_path:
+        try:
+            logo = Image.open(ws_logo_path).convert("RGBA").resize(
+                (logo_size, logo_size), Image.LANCZOS
+            )
+        except (FileNotFoundError, OSError, ValueError):
+            pass
+
+    # Measure
+    ws_w = int(font.getlength(ws_label))
+    fn_w = int(font.getlength(filename))
+    header_w = (logo_size + 10 + ws_w) if logo else ws_w
+    block_w = max(header_w, fn_w)
+
+    # Vertical layout
+    line_gap = 6
+    line_h = 1
+    fn_h = font_size + 4
+    header_h = max(logo_size, font_size + 4)
+    block_h = header_h + line_gap + line_h + line_gap + fn_h
+
+    x = margin
+    y_top = H - margin - block_h
+
+    # ─── Badge (dark translucent panel behind the stamp) ───
+    if badge:
+        panel_x = x - badge_padding
+        panel_y = y_top - badge_padding
+        panel_w = block_w + 2 * badge_padding
+        panel_h = block_h + 2 * badge_padding
+
+        # Parse badge color to RGB
+        clean = badge_color.lstrip('#')
+        try:
+            br, bg, bb = int(clean[0:2], 16), int(clean[2:4], 16), int(clean[4:6], 16)
+        except (ValueError, IndexError):
+            br, bg, bb = 31, 29, 46  # fallback: #1F1D2E
+
+        # Draw the translucent rounded panel on an overlay, then composite
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        odraw = ImageDraw.Draw(overlay)
+        odraw.rounded_rectangle(
+            [panel_x, panel_y, panel_x + panel_w, panel_y + panel_h],
+            radius=badge_radius,
+            fill=(br, bg, bb, badge_alpha),
+        )
+        img = Image.alpha_composite(img, overlay)
+        # Re-create draw object (img is now a new image)
+        draw = ImageDraw.Draw(img)
+
+    # ─── Stamp content (on top of the badge) ───
+    # WS label
+    label_x = x + (logo_size + 10 if logo else 0)
+    label_y = y_top + (header_h - font_size) // 2
+    draw.text(
+        (label_x, label_y),
+        ws_label, font=font, fill=color,
+    )
+
+    # Logo
+    if logo:
+        img.paste(logo, (x, y_top + (header_h - logo_size) // 2), logo)
+
+    # Divider
+    div_y = y_top + header_h + line_gap
+    draw.line([(x, div_y), (x + block_w, div_y)], fill=color, width=1)
+
+    # Filename
+    fn_y = div_y + line_gap
+    draw.text(
+        (x, fn_y),
+        filename, font=font, fill=color,
+    )
+
+    return img
 
 # =============================================================================
 # SVG HUE SHIFTING
@@ -269,7 +490,21 @@ def generate_background(hex_color: str, template_data: dict) -> str:
 # WALLPAPER GENERATION
 # =============================================================================
 
-def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> bool:
+def _render_mode(stamp: dict | None, skip_logo: bool) -> str | None:
+    """Map generate_wallpaper's args to a render-mode string for filenames."""
+    if skip_logo:
+        return "clean"
+    if stamp is None:
+        return None
+    return "stamp-badge" if stamp.get("badge") else "stamp"
+
+def generate_wallpaper(
+    template_id: str,
+    hex_color: str,
+    output_path: Path,
+    stamp: dict | None = None,
+    skip_logo: bool = False,
+) -> bool:
     """
     Generate one wallpaper PNG.
 
@@ -313,13 +548,15 @@ def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> b
 
                 output_path.parent.mkdir(parents=True, exist_ok=True)
 
-                filename_prefix = template_data.get("filename_prefix", "awp-center")
-                filename = f"{filename_prefix}-{target_hue_deg:03d}-{clean_hex}.png"
+                mode = _render_mode(stamp, skip_logo)
+                filename = _build_filename(template_data, mode, target_hue_deg, clean_hex)
                 output_png = output_path.parent / filename
 
                 shutil.copy2(temp_bg, output_png)
                 os.remove(temp_bg)
 
+                if stamp is not None:
+                    _apply_stamp(output_png, None, stamp, hex_color)
                 return output_png.exists()
 
             # No-logo SVG: hue-shift and rasterize directly.
@@ -344,8 +581,8 @@ def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> b
                     str(temp_svg)
                 ], check=True, capture_output=True)
 
-                filename_prefix = template_data.get("filename_prefix", "awp-center")
-                filename = f"{filename_prefix}-{target_hue_deg:03d}-{clean_hex}.png"
+                mode = _render_mode(stamp, skip_logo)
+                filename = _build_filename(template_data, mode, target_hue_deg, clean_hex)
                 output_png = output_path.parent / filename
 
                 shutil.copy2(temp_png, output_png)
@@ -354,6 +591,8 @@ def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> b
                 temp_png.unlink(missing_ok=True)
                 temp_dir.rmdir()
 
+                if stamp is not None:
+                    _apply_stamp(output_png, None, stamp, hex_color)
                 return output_png.exists()
             else:
                 _printer.warning("rsvg-convert not found - cannot render no-logo SVG")
@@ -369,21 +608,37 @@ def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> b
                 _printer.error(f"Failed to generate background for {template_type}")
                 return False
 
+            # ---- resolve output filename from mode ----
+            mode = _render_mode(stamp, skip_logo)
+            filename = _build_filename(template_data, mode, target_hue_deg, clean_hex)
+            output_png = output_path.parent / filename
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+
+            # ---- clean mode: copy bg, no logo, no stamp ----
+            if skip_logo and stamp is None:
+                shutil.copy2(temp_bg, output_png)
+                os.remove(temp_bg)
+                return output_png.exists()
+
+            # ---- logo or stamp mode: render the brand logo ----
             logo_template_name = template_data.get("logo_template", "awp-firma")
             logo_svg = SVG_TEMPLATES.get(logo_template_name)
 
             if not logo_svg:
                 _printer.error(f"Logo template not found: {logo_template_name}")
+                os.remove(temp_bg)
                 return False
 
             whiteness_factor = template_data.get("whiteness_factor", 0.0)
+            badge_mode = stamp is not None and bool(stamp.get("badge"))
 
-            if whiteness_factor > 0:
+            if whiteness_factor > 0 and not badge_mode:
                 logo_hex = get_logo_color(hex_color, whiteness_factor)
                 _printer.debug(f"Target: {hex_color} → Logo: {logo_hex} (whiteness: {whiteness_factor})")
             else:
                 logo_hex = hex_color
-                _printer.debug(f"Target: {hex_color} → Logo: {logo_hex} (no whiteness)")
+                why = "badge provides contrast" if badge_mode else "no whiteness"
+                _printer.debug(f"Target: {hex_color} → Logo: {logo_hex} ({why})")
 
             logo_svg_content = logo_svg.replace('{{COLOR}}', logo_hex)
 
@@ -391,7 +646,14 @@ def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> b
             with open(temp_logo_svg, 'w') as f:
                 f.write(logo_svg_content)
 
-            logo_size = template_data.get("logo_size", 90)
+            # ---- logo size differs by mode ----
+            # Stamp mode: compact (48px) inside the stamp block.
+            # Logo mode: template's designated size (default 90px).
+            if stamp is not None:
+                logo_size = 48
+            else:
+                logo_size = template_data.get("logo_size", 90)
+
             temp_logo = "/dev/shm/temp_logo.png"
 
             subprocess.run([
@@ -404,11 +666,17 @@ def generate_wallpaper(template_id: str, hex_color: str, output_path: Path) -> b
 
             os.remove(temp_logo_svg)
 
+            # ---- stamp mode: copy bg, stamp the logo + ws block onto it ----
+            if stamp is not None:
+                shutil.copy2(temp_bg, output_png)
+                os.remove(temp_bg)
+                _apply_stamp(output_png, temp_logo, stamp, logo_hex)
+                os.remove(temp_logo)
+                return output_png.exists()
+
+            # ---- logo mode: composite logo at template position ----
             logo_x = template_data.get("logo_x", 15)
             logo_y = template_data.get("logo_y", 5)
-            filename_prefix = template_data.get("filename_prefix", "awp-firma")
-
-            output_png = output_path.parent / f"{filename_prefix}-{target_hue_deg:03d}-{clean_hex}.png"
 
             subprocess.run([
                 "composite",

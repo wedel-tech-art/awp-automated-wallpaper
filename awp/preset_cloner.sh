@@ -1,8 +1,21 @@
 #!/bin/bash
-# preset_cloner.sh - Clone current preset to ALL or SPECIFIC presets
-# Usage: 
-#   preset_cloner.sh              # Clone to ALL presets
-#   preset_cloner.sh [target]     # Clone to specific preset only
+# preset_cloner.sh - Clone a preset to ALL or SPECIFIC presets
+#
+# Usage:
+#   preset_cloner.sh                                    # Active preset → all others
+#   preset_cloner.sh [target]                           # Active preset → specific target
+#   preset_cloner.sh --source <name>                    # Specific source → all others
+#   preset_cloner.sh --source <name> --target <name>    # Specific source → specific target
+#   preset_cloner.sh --source <name> --yes              # Non-interactive (skip prompt)
+#
+# Flags:
+#   --source <name>   Clone from this preset (default: active preset)
+#   --target <name>   Clone to this specific preset (default: all others)
+#   --yes, -y         Skip the confirmation prompt
+#   -h, --help        Show this help
+#
+# The active preset is ALWAYS skipped as a target (protected from overwrite).
+# The source preset is always skipped as a target (no-op).
 
 # ============================================================
 # COLORS
@@ -14,11 +27,77 @@ CLR_RED="\033[91m"
 CLR_RESET="\033[0m"
 
 # ============================================================
+# NOTIFICATIONS
+# ============================================================
+notify() {
+    local msg="$1"
+    local urgency="${2:-normal}"
+    if command -v notify-send &> /dev/null; then
+        notify-send -u "$urgency" "AWP Preset Cloner" "$msg" 2>/dev/null
+    fi
+}
+
+# ============================================================
 # CONFIG
 # ============================================================
 AWP_DIR="$HOME/awp"
 PRESETS_DIR="$AWP_DIR/presets"
 ACTIVE_PRESET=$(cat /dev/shm/awp_active_preset 2>/dev/null)
+
+# ============================================================
+# FLAG PARSING
+# ============================================================
+AUTO_YES=false
+SOURCE_PRESET=""
+TARGET_PRESET=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --source)
+            if [[ -z "$2" ]]; then
+                echo "preset_cloner.sh: --source requires a preset name" >&2
+                exit 1
+            fi
+            SOURCE_PRESET="$2"
+            shift 2
+            ;;
+        --target)
+            if [[ -z "$2" ]]; then
+                echo "preset_cloner.sh: --target requires a preset name" >&2
+                exit 1
+            fi
+            TARGET_PRESET="$2"
+            shift 2
+            ;;
+        --yes|-y)
+            AUTO_YES=true
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: preset_cloner.sh [--source <name>] [--target <name>] [--yes]"
+            echo ""
+            echo "  --source <name>   Clone from this preset (default: active preset)"
+            echo "  --target <name>   Clone to this preset (default: all others)"
+            echo "  --yes, -y         Skip the confirmation prompt"
+            echo "  -h, --help        Show this help"
+            exit 0
+            ;;
+        -*)
+            echo "preset_cloner.sh: unknown option: $1" >&2
+            exit 1
+            ;;
+        *)
+            # Backwards compat: positional arg = target (like before)
+            TARGET_PRESET="$1"
+            shift
+            ;;
+    esac
+done
+
+# Default source = active preset
+if [[ -z "$SOURCE_PRESET" ]]; then
+    SOURCE_PRESET="$ACTIVE_PRESET"
+fi
 
 # ============================================================
 # DETECT ALL PRESETS (AUTO)
@@ -75,16 +154,20 @@ enforce_icon_paths() {
 # ============================================================
 clone_to_target() {
     local TARGET="$1"
-    local SOURCE="$ACTIVE_PRESET"
-    
-    # Skip current
-    if [ "$TARGET" == "$SOURCE" ]; then
-        echo -e "${CLR_YELLOW}⏭️  Skipping $TARGET (current)${CLR_RESET}"
+    local SOURCE="$SOURCE_PRESET"
+
+    # Skip active preset (protected from overwrite)
+    if [ "$TARGET" == "$ACTIVE_PRESET" ]; then
+        echo -e "${CLR_YELLOW}⏭️  Skipping $TARGET (active — protected)${CLR_RESET}"
         return 1
     fi
-    
-    # ❌ REMOVED: TEMPLATE skip block
-    
+
+    # Skip source (can't clone a preset to itself)
+    if [ "$TARGET" == "$SOURCE" ]; then
+        echo -e "${CLR_YELLOW}⏭️  Skipping $TARGET (source)${CLR_RESET}"
+        return 1
+    fi
+
     SOURCE_DIR="$PRESETS_DIR/$SOURCE"
     TARGET_DIR="$PRESETS_DIR/$TARGET"
     
@@ -130,10 +213,13 @@ clone_to_target() {
     enforce_icon_paths "$TARGET_DIR/$TARGET.ini"
     echo -e "  ${CLR_GREEN}✅${CLR_RESET} icon paths enforced to logos/"
     
-    # SESSION_TYPE = wayland (for Wayland presets)
+    # SESSION_TYPE: wayland if target name contains "wayland", else x11
     if [[ "$TARGET" == *"wayland"* ]]; then
         sed -i 's/session_type = .*/session_type = wayland/' "$TARGET_DIR/$TARGET.ini"
         echo -e "  ${CLR_GREEN}✅${CLR_RESET} session_type = wayland"
+    else
+        sed -i 's/session_type = .*/session_type = x11/' "$TARGET_DIR/$TARGET.ini"
+        echo -e "  ${CLR_GREEN}✅${CLR_RESET} session_type = x11"
     fi
     
     # Update paths
@@ -151,34 +237,42 @@ echo -e "${CLR_CYAN}   PRESET CLONER - Universal Preset Syncer${CLR_RESET}"
 echo -e "${CLR_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${CLR_RESET}"
 echo ""
 
-# --- Check if active preset exists ---
-if [ -z "$ACTIVE_PRESET" ]; then
-    echo -e "${CLR_RED}❌ No active preset found!${CLR_RESET}"
-    echo -e "${CLR_YELLOW}Run awp_start.sh first.${CLR_RESET}"
+# --- Check if we have a usable source ---
+if [ -z "$SOURCE_PRESET" ]; then
+    echo -e "${CLR_RED}❌ No active preset found and no --source given!${CLR_RESET}"
+    echo -e "${CLR_YELLOW}Either run awp_start.sh first, or pass --source <preset>.${CLR_RESET}"
     exit 1
 fi
 
-# ❌ REMOVED: TEMPLATE check block
-
-SOURCE_DIR="$PRESETS_DIR/$ACTIVE_PRESET"
+SOURCE_DIR="$PRESETS_DIR/$SOURCE_PRESET"
 if [ ! -d "$SOURCE_DIR" ]; then
-    echo -e "${CLR_RED}❌ Source preset not found: $ACTIVE_PRESET${CLR_RESET}"
+    echo -e "${CLR_RED}❌ Source preset not found: $SOURCE_PRESET${CLR_RESET}"
+    echo ""
+    echo -e "${CLR_CYAN}Available presets:${CLR_RESET}"
+    for p in $(detect_presets); do
+        echo "  - $p"
+    done
     exit 1
 fi
 
-echo -e "${CLR_GREEN}📦 Source:${CLR_RESET} $ACTIVE_PRESET"
+# Show source (and mark if it's the active preset)
+if [ "$SOURCE_PRESET" == "$ACTIVE_PRESET" ]; then
+    echo -e "${CLR_GREEN}📦 Source:${CLR_RESET} $SOURCE_PRESET ${CLR_YELLOW}(active)${CLR_RESET}"
+else
+    echo -e "${CLR_GREEN}📦 Source:${CLR_RESET} $SOURCE_PRESET"
+fi
 echo ""
 
 # ============================================================
 # Check if specific target was provided
 # ============================================================
-if [ -n "$1" ]; then
-    TARGET="$1"
+if [ -n "$TARGET_PRESET" ]; then
+    TARGET="$TARGET_PRESET"
+    notify "Cloning $SOURCE_PRESET → $TARGET" "low"
     echo -e "${CLR_CYAN}🎯 Target:${CLR_RESET} $TARGET (single)"
     echo ""
-    
+
     # Validate target exists in presets
-    # ❌ REMOVED: && [ "$TARGET" != "TEMPLATE" ]
     if [ ! -d "$PRESETS_DIR/$TARGET" ]; then
         echo -e "${CLR_RED}❌ Target preset not found: $TARGET${CLR_RESET}"
         echo ""
@@ -188,17 +282,19 @@ if [ -n "$1" ]; then
         done
         exit 1
     fi
-    
+
     # Clone single target
     clone_to_target "$TARGET"
     EXIT_CODE=$?
-    
+
     echo ""
     if [ $EXIT_CODE -eq 0 ]; then
         echo -e "${CLR_GREEN}✅ Clone complete!${CLR_RESET}"
         echo -e "${CLR_CYAN}💡 To switch: awp_start.sh $TARGET${CLR_RESET}"
+        notify "Cloned $SOURCE_PRESET → $TARGET" "normal"
     else
         echo -e "${CLR_YELLOW}⚠️  Clone skipped or failed${CLR_RESET}"
+        notify "Clone skipped or failed: $TARGET" "normal"
     fi
     exit $EXIT_CODE
 fi
@@ -206,19 +302,26 @@ fi
 # ============================================================
 # No target specified → Clone to ALL presets
 # ============================================================
+notify "Cloning $SOURCE_PRESET → all others" "low"
+
 ALL_PRESETS=($(detect_presets))
 TOTAL_PRESETS=${#ALL_PRESETS[@]}
 
 echo -e "${CLR_CYAN}📋 Found ${TOTAL_PRESETS} presets total${CLR_RESET}"
 echo -e "${CLR_YELLOW}⚠️  This will OVERWRITE all presets except:${CLR_RESET}"
-echo -e "   - ${CLR_GREEN}$ACTIVE_PRESET${CLR_RESET} (current)"
-# ❌ REMOVED: echo -e "   - ${CLR_GREEN}TEMPLATE${CLR_RESET} (untouchable)"
+if [ "$SOURCE_PRESET" != "$ACTIVE_PRESET" ]; then
+    echo -e "   - ${CLR_GREEN}$SOURCE_PRESET${CLR_RESET} (source)"
+fi
+echo -e "   - ${CLR_GREEN}$ACTIVE_PRESET${CLR_RESET} (active — protected)"
 echo ""
-read -p "Continue? (y/N): " -n 1 -r
-echo
-if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-    echo -e "${CLR_YELLOW}Cancelled.${CLR_RESET}"
-    exit 0
+
+if [ "$AUTO_YES" = false ]; then
+    read -p "Continue? (y/N): " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        echo -e "${CLR_YELLOW}Cancelled.${CLR_RESET}"
+        exit 0
+    fi
 fi
 echo ""
 
@@ -244,10 +347,12 @@ echo -e "${CLR_CYAN}━━━━━━━━━━━━━━━━━━━━
 echo -e "${CLR_GREEN}✅ DONE!${CLR_RESET}"
 echo ""
 echo -e "${CLR_CYAN}📊 Summary:${CLR_RESET}"
-echo -e "  Source: ${CLR_GREEN}$ACTIVE_PRESET${CLR_RESET}"
+echo -e "  Source: ${CLR_GREEN}$SOURCE_PRESET${CLR_RESET}"
 echo -e "  Cloned successfully: ${CLR_GREEN}$SUCCESS${CLR_RESET}"
 echo -e "  Skipped: ${CLR_YELLOW}$SKIPPED${CLR_RESET}"
 echo -e "  Failed: ${CLR_RED}$FAILED${CLR_RESET}"
 echo ""
 echo -e "${CLR_CYAN}💡 All presets now have the same themes and configs!${CLR_RESET}"
 echo -e "${CLR_CYAN}   Each keeps its own identity (os_detected, etc.)${CLR_RESET}"
+
+notify "Clone complete: $SUCCESS cloned, $SKIPPED skipped, $FAILED failed" "normal"

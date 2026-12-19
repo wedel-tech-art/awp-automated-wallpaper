@@ -24,6 +24,7 @@ Usage:
 
 import os
 import sys
+import fcntl
 import re
 import subprocess
 import tempfile
@@ -100,7 +101,7 @@ class AccentSelectionDelegate(QStyledItemDelegate):
 class AWPBaker(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("🎨 AWP Baker - Workspace Color Manager")
+        self.setWindowTitle("AWP Baker - Workspace Color Manager")
         self.setFixedSize(550, 830)
         self.current_hex = "#b7004f"
         self._last_regenerate_state = False
@@ -129,7 +130,7 @@ class AWPBaker(QMainWindow):
         layout.setContentsMargins(30, 20, 30, 0)
         
         # --- Header ---
-        header = QLabel("<h1 style='color: #ddd; font-weight: 300; font-size: 24px;'>🎨 AWP Baker</h1>")
+        header = QLabel("<h1 style='color: #ddd; font-weight: 300; font-size: 24px;'>🔥 AWP Baker</h1>")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -300,7 +301,7 @@ class AWPBaker(QMainWindow):
                 border-radius: 6px;
                 padding: 4px 12px;
                 font-size: 13px;
-                font-family: monospace;
+                font-family: "Source Code Pro", monospace;
             }
             QLineEdit:focus {
                 border: 2px solid #b7004f;
@@ -315,7 +316,7 @@ class AWPBaker(QMainWindow):
         self.new_color_preview.setToolTip("Preview of the new color")
         color_layout.addWidget(self.new_color_preview)
         
-        self.pick_btn = QPushButton("🎨 Pick")
+        self.pick_btn = QPushButton("Pick")
         self.pick_btn.setFixedWidth(80)
         self.pick_btn.setFixedHeight(28)
         self.pick_btn.setStyleSheet("""
@@ -479,7 +480,7 @@ class AWPBaker(QMainWindow):
                 
         # First row: Fool Bake mode
         fool_row = QHBoxLayout()
-        self.fool_bake_cb = QCheckBox("🛠️ Fool Bake (Themes only, skip workspace updates)")
+        self.fool_bake_cb = QCheckBox("Fool Bake (Themes only, skip workspace updates)")
         self.fool_bake_cb.setChecked(False)
         self.fool_bake_cb.stateChanged.connect(self.update_checkbox_state)
         self.fool_bake_cb.setStyleSheet("QCheckBox { color: #bbb; font-size: 12px; }")
@@ -490,7 +491,7 @@ class AWPBaker(QMainWindow):
         
         # Second row: Regenerate All Themes
         regenerate_row = QHBoxLayout()
-        self.regenerate_cb = QCheckBox("🔄 Regenerate All Themes (from INI)")
+        self.regenerate_cb = QCheckBox("Regenerate All Themes (from INI)")
         self.regenerate_cb.setChecked(False)
         self.regenerate_cb.stateChanged.connect(self.update_checkbox_state)
         self.regenerate_cb.setStyleSheet("QCheckBox { color: #bbb; font-size: 12px; }")
@@ -501,7 +502,7 @@ class AWPBaker(QMainWindow):
         
         # Third row: Clean Start (only with Regenerate)
         clean_row = QHBoxLayout()
-        self.clean_cb = QCheckBox("🧹 Clean Start (remove ALL old themes)")
+        self.clean_cb = QCheckBox("Clean Start (remove ALL old themes)")
         self.clean_cb.setChecked(False)
         self.clean_cb.stateChanged.connect(self.on_clean_toggled)
         self.clean_cb.setStyleSheet("QCheckBox { color: #bbb; font-size: 12px; }")
@@ -512,7 +513,7 @@ class AWPBaker(QMainWindow):
         
         # Fourth row: Clean Workspace (with Normal Bake)
         clean_ws_row = QHBoxLayout()
-        self.clean_workspace_cb = QCheckBox("🧹 Clean Workspace (remove old themes for this workspace)")
+        self.clean_workspace_cb = QCheckBox("Clean Workspace (remove old themes for this workspace)")
         self.clean_workspace_cb.setChecked(False)
         self.clean_workspace_cb.stateChanged.connect(self.update_checkbox_state)
         self.clean_workspace_cb.setStyleSheet("QCheckBox { color: #bbb; font-size: 12px; }")
@@ -523,7 +524,7 @@ class AWPBaker(QMainWindow):
         
         # Fifth row: Recreate symlinks
         symlink_row = QHBoxLayout()
-        self.symlink_cb = QCheckBox("🔄 Recreate symlinks after baking")
+        self.symlink_cb = QCheckBox("Recreate symlinks after baking")
         self.symlink_cb.setChecked(True)
         self.symlink_cb.setStyleSheet("QCheckBox { color: #bbb; font-size: 12px; }")
         self.symlink_cb.setToolTip("Run awp_start.sh to recreate symlinks (auto-disabled for non-current presets)")
@@ -541,7 +542,7 @@ class AWPBaker(QMainWindow):
         action_layout.setSpacing(12)
         action_layout.addStretch()
         
-        self.bake_btn = QPushButton("🔥 Bake && Update")
+        self.bake_btn = QPushButton("Bake && Update")
         self.bake_btn.setMinimumWidth(160)
         self.bake_btn.setFixedHeight(35)
         self.bake_btn.setToolTip("Bake themes and update this workspace with the new color")
@@ -569,7 +570,7 @@ class AWPBaker(QMainWindow):
         self.bake_btn.clicked.connect(self.bake_and_update)
         action_layout.addWidget(self.bake_btn)
         
-        self.quit_btn = QPushButton("✕ Quit")
+        self.quit_btn = QPushButton("Quit")
         self.quit_btn.setMinimumWidth(80)
         self.quit_btn.setFixedHeight(35)
         self.quit_btn.setToolTip("Exit Baker")
@@ -671,7 +672,7 @@ class AWPBaker(QMainWindow):
         self.icon_preview.setToolTip("Icon theme preview")
         self.icon_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_preview.setScaledContents(True)
-        self.icon_preview.setText("🎨")  # Placeholder
+        self.icon_preview.setText("")  # Placeholder
         self.icon_preview.setStyleSheet("QLabel { background: #2a2a2a; }")
         
         # Position it (floating)
@@ -789,7 +790,7 @@ class AWPBaker(QMainWindow):
         
         if not hex_color.startswith('#') or len(hex_color) != 7:
             self.icon_preview.clear()
-            self.icon_preview.setText("🎨")
+            self.icon_preview.setText("")
             return
         
         pix = self.generate_icon_theme_preview(hex_color, icon_preset, 100)
@@ -799,7 +800,7 @@ class AWPBaker(QMainWindow):
             self.icon_preview.setToolTip(f"Icon preview: {icon_preset} with {hex_color}")
         else:
             self.icon_preview.clear()
-            self.icon_preview.setText("🎨")
+            self.icon_preview.setText("")
             self.icon_preview.setToolTip("No preview available")
             
     def show_accent_message(self, title, message, icon_type=QMessageBox.Icon.Information):
@@ -1077,7 +1078,7 @@ class AWPBaker(QMainWindow):
             self._style_checkbox(self.clean_workspace_cb, False)
             self._style_checkbox(self.symlink_cb, False)
             
-            self.bake_btn.setText("🔥 Fool Bake")
+            self.bake_btn.setText("Fool Bake")
             self.statusBar().showMessage("Fool Bake mode: themes only")
             self._last_regenerate_state = False
             return
@@ -1113,17 +1114,17 @@ class AWPBaker(QMainWindow):
         # --- Rule 3: Update button text ---
         if regenerate:
             if clean:
-                self.bake_btn.setText("🔥 Clean && Regenerate")
+                self.bake_btn.setText("Clean && Regenerate")
                 self.statusBar().showMessage("Clean Start + Regenerate All (fresh rebuild)")
             else:
-                self.bake_btn.setText("🔥 Regenerate All")
+                self.bake_btn.setText("Regenerate All")
                 self.statusBar().showMessage("Regenerate All (rebuild from INI)")
         else:
             if clean_workspace:
-                self.bake_btn.setText("🔥 Clean && Bake")
+                self.bake_btn.setText("Clean && Bake")
                 self.statusBar().showMessage("Clean Workspace + Normal Bake")
             else:
-                self.bake_btn.setText("🔥 Bake && Update")
+                self.bake_btn.setText("Bake && Update")
                 self.statusBar().showMessage("Ready")
         
         # Remember state for the next call
@@ -1263,7 +1264,7 @@ class AWPBaker(QMainWindow):
                         border-radius: 6px;
                         padding: 4px 12px;
                         font-size: 13px;
-                        font-family: monospace;
+                        font-family: "Source Code Pro", monospace;
                     }}
                 """)
                 self.bake_btn.setEnabled(False)
@@ -1379,7 +1380,7 @@ class AWPBaker(QMainWindow):
                 border-radius: 6px;
                 padding: 4px 12px;
                 font-size: 13px;
-                font-family: monospace;
+                font-family: "Source Code Pro", monospace;
                 min-height: 18px;
             }}
             QLineEdit:focus {{
@@ -1523,7 +1524,7 @@ class AWPBaker(QMainWindow):
                             border-radius: 6px;
                             padding: 4px 12px;
                             font-size: 13px;
-                            font-family: monospace;
+                            font-family: "Source Code Pro", monospace;
                         }}
                         QLineEdit:focus {{
                             border: 2px solid #ff6b6b;
@@ -1545,7 +1546,7 @@ class AWPBaker(QMainWindow):
             self.bake_btn.setEnabled(False)
             self.bake_btn.setToolTip("Please enter a valid hex color (e.g., #b7004f)")
             self.icon_preview.clear()
-            self.icon_preview.setText("🎨")
+            self.icon_preview.setText("")
         
     def _clean_workspace_themes(self, ws_num, gtk_theme, icon_theme, cursor_theme):
         """Remove old themes for a specific workspace from both global and preset locations."""
@@ -1794,7 +1795,7 @@ class AWPBaker(QMainWindow):
         
         finally:
             self.bake_btn.setEnabled(True)
-            self.bake_btn.setText("🔥 Bake && Update")
+            self.bake_btn.setText("Bake && Update")
     
     def _regenerate_all_themes(self):
         """Regenerate ALL themes from the INI file."""
@@ -1815,11 +1816,11 @@ class AWPBaker(QMainWindow):
         confirm_msg += f"• Workspace icons (ws*.png)\n\n"
         
         if self.clean_cb.isChecked():
-            confirm_msg += f"🧹 Clean Start is ENABLED:\n"
+            confirm_msg += f"Clean Start is ENABLED:\n"
             confirm_msg += f"   • All existing awp themes will be REMOVED\n"
             confirm_msg += f"   • Then regenerated fresh\n\n"
         else:
-            confirm_msg += f"🧹 Clean Start is DISABLED:\n"
+            confirm_msg += f"Clean Start is DISABLED:\n"
             confirm_msg += f"   • Existing themes will be OVERWRITTEN\n"
             confirm_msg += f"   • (Cleaner to enable Clean Start)\n\n"
         
@@ -1846,7 +1847,7 @@ class AWPBaker(QMainWindow):
             
             # Step 1: Clean old themes if requested
             if self.clean_cb.isChecked():
-                _printer.info("🧹 Cleaning old themes...", backend="baker")
+                _printer.info("Cleaning old themes...", backend="baker")
                 removed_global = clean_themes()
                 removed_preset = []
                 themes_dir = os.path.join(self.presets_dir, selected_preset, 'themes')
@@ -1857,13 +1858,13 @@ class AWPBaker(QMainWindow):
                 
                 removed = removed_global + removed_preset
                 if removed:
-                    results.append(f"🧹 Removed {len(removed)} old themes (global + preset)")
+                    results.append(f"Removed {len(removed)} old themes (global + preset)")
                     for item in removed[:5]:
                         results.append(f"   - {item}")
                     if len(removed) > 5:
                         results.append(f"   ... and {len(removed) - 5} more")
                 else:
-                    results.append("🧹 No old themes found to remove")
+                    results.append("No old themes found to remove")
             
             # Get workspace count
             num_workspaces = 8
@@ -1998,14 +1999,14 @@ class AWPBaker(QMainWindow):
             self.progress_bar.setVisible(False)
             
             # Build summary message
-            msg = "🔄 Regeneration Complete!\n\n"
-            msg += f"📁 Preset: {selected_preset}\n"
-            msg += f"📊 Summary:\n"
+            msg = "Regeneration Complete!\n\n"
+            msg += f"Preset: {selected_preset}\n"
+            msg += f"Summary:\n"
             msg += f"   • GTK themes (with XFWM): {total_gtk}\n"
             msg += f"   • Icon themes: {total_icons}\n"
             msg += f"   • Cursor themes: {total_cursors}\n"
             msg += f"   • Workspace icons: {total_ws_icons}\n\n"
-            msg += "📋 Details:\n"
+            msg += "Details:\n"
             msg += "\n".join(results)
             
             if errors:
@@ -2021,10 +2022,14 @@ class AWPBaker(QMainWindow):
         
         finally:
             self.bake_btn.setEnabled(True)
-            self.bake_btn.setText("🔥 Bake && Update")
+            self.bake_btn.setText("Bake && Update")
     
     def bake_and_update(self):
         """Main bake and update function."""
+        
+        # Guard against re-entry via the Ctrl+B QAction during a bake
+        if not self.bake_btn.isEnabled():
+            return
         
         # Check if Regenerate is enabled
         if self.regenerate_cb.isChecked():
@@ -2085,7 +2090,7 @@ class AWPBaker(QMainWindow):
         )
         
         if self.clean_workspace_cb.isChecked():
-            confirm_msg += f"🧹 Clean Workspace is ENABLED:\n"
+            confirm_msg += f"Clean Workspace is ENABLED:\n"
             confirm_msg += f"   • Old themes will be REMOVED before baking\n\n"
         
         if is_current_preset and self.symlink_cb.isChecked():
@@ -2128,9 +2133,9 @@ class AWPBaker(QMainWindow):
                 
                 removed = self._clean_workspace_themes(ws_num, old_gtk, old_icon, old_cursor)
                 if removed:
-                    results.append(f"🧹 Removed: {', '.join(removed)}")
+                    results.append(f"Removed: {', '.join(removed)}")
                 else:
-                    results.append("🧹 No old themes found to remove")
+                    results.append("No old themes found to remove")
             
             # Step 1: Update color in the target preset's INI
             self.progress_bar.setValue(10)
@@ -2248,10 +2253,52 @@ class AWPBaker(QMainWindow):
         
         finally:
             self.bake_btn.setEnabled(True)
-            self.bake_btn.setText("🔥 Bake && Update")
+            self.bake_btn.setText("Bake && Update")
 
+def _acquire_single_instance_lock(name: str) -> "object":
+    """
+    Acquire an exclusive lock to enforce single-instance behavior.
+
+    Uses fcntl.flock on /dev/shm/awp_{name}.lock. The lock is
+    kernel-managed: released automatically when the process exits
+    (normally or on crash), so no stale-lock handling is needed.
+    The lock file itself persists in /dev/shm (it's an empty marker,
+    0 bytes) and is cleaned up by the logout script's `rm /dev/shm/awp*`.
+
+    If another instance is already running, prints a message to stderr
+    and attempts a desktop notification, then exits with code 0.
+
+    Args:
+        name: Tool name (e.g. "wini", "baker", "bath", "dab", "launcher").
+              Used to derive the lock file path and message text.
+
+    Returns:
+        The open lock file object. Must be kept alive for the process
+        lifetime, or the lock will be released (the file object being
+        garbage-collected releases the flock).
+    """
+
+    lock_path = f"/dev/shm/awp_{name}.lock"
+    lock_file = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (IOError, OSError):
+        title = name.title()
+        msg = f"{title} is already running."
+        print(msg, file=sys.stderr)
+        try:
+            subprocess.run(
+                ["notify-send", title, msg],
+                timeout=2,
+                check=False,
+            )
+        except Exception:
+            pass
+        sys.exit(0)
+    return lock_file
 
 if __name__ == "__main__":
+    lock = _acquire_single_instance_lock("baker")
     app = QApplication([])
     
     palette = QPalette()

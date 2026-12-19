@@ -7,7 +7,13 @@ from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QLabel
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont, QColor, QPainter, QBrush, QPixmap
 from core.constants import RUNTIME_STATE_PATH, AWP_CONFIG_RAM, THEME_CAPABILITIES, SHM_ACTIVE_PRESET
-from core.runtime import get_ram_info, get_swap_info, get_mounts_info, get_dynamic_mount_labels
+from core.runtime import (
+    get_ram_info,
+    get_swap_info,
+    get_mounts_info,
+    get_dynamic_mount_labels,
+    get_user_mounts,
+)
 from core.utils import hex_to_hsv
 from core.printer import get_printer
 _printer = get_printer()
@@ -25,8 +31,6 @@ class StudioHUD(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-        avail = QApplication.primaryScreen().availableGeometry()
 
         # ============================================================
         # AUTO-DETECT WORK AREA
@@ -71,36 +75,17 @@ class StudioHUD(QWidget):
         # ============================================================
         # USER-RELEVANT MOUNTS (Option 2)
         # ============================================================
-        self.target_mounts = self.get_user_mounts()
+        self.target_mounts = get_user_mounts()
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.update_ui)
         self.timer.start(3000)
         self.update_ui()
 
-    def get_user_mounts(self):
-        """Get user-relevant mounts (root + /mnt/* + /media/*)."""
-        mounts = []
-        try:
-            with open('/proc/mounts', 'r') as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 3:
-                        device, mountpoint, fstype = parts[0], parts[1], parts[2]
-                        if fstype in ['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'ntfs', 'vfat', 'exfat', 'f2fs']:
-                            # Only show root, /mnt/*, /media/*
-                            if (mountpoint == '/' or 
-                                mountpoint.startswith('/mnt/') or 
-                                mountpoint.startswith('/media/')):
-                                mounts.append(mountpoint)
-        except:
-            pass
-        return sorted(mounts)
-
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QBrush(QColor(0, 0, 0, 190)))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 205)))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(self.rect(), 15, 15)
 
@@ -158,7 +143,7 @@ class StudioHUD(QWidget):
                             f'</div>')
 
                 if caps.get("has_gtk"):
-                    theme_rows += fmt_theme("GTKТ", ws_cfg.get("gtk_theme", "?"))
+                    theme_rows += fmt_theme("GTKT", ws_cfg.get("gtk_theme", "?"))
                 if caps.get("has_icons"):
                     theme_rows += fmt_theme("ICON", ws_cfg.get("icon_theme", "?"))
                 if caps.get("has_cursor"):

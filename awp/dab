@@ -14,11 +14,13 @@ All theme baking is handled by Baker.
 
 import os
 import sys
+import fcntl
 import subprocess
 import shutil
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 
 # QT6 IMPORTS
 from PyQt6.QtWidgets import (
@@ -26,7 +28,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QFileDialog, QComboBox, QMessageBox, QTabWidget, QCheckBox,
     QFrame, QGroupBox, QSizePolicy
 )
-from PyQt6.QtCore import Qt, QStandardPaths
+from PyQt6.QtCore import Qt, QStandardPaths, QTimer
 from PyQt6.QtGui import QPixmap
 
 # OTHER IMPORTS
@@ -791,6 +793,14 @@ class AWPDashboard(QWidget):
         self.setup_keybindings()
         self.load_config()
         self.check_hud_status()
+
+        # NEW: Initialize rotation button state
+        self._update_rotation_button()
+
+        # NEW: Periodic refresh (3s) so external rotation changes are picked up
+        self._rotation_timer = QTimer(self)
+        self._rotation_timer.timeout.connect(self._update_rotation_button)
+        self._rotation_timer.start(3000)
 
     def _get_hud_on_style(self):
         """Style for HUD toggle buttons when ON."""
@@ -1576,6 +1586,82 @@ class AWPDashboard(QWidget):
             f"Location:\n{backup_dir}/{timestamp}/"
         )
 
+    def _get_rotation_state(self) -> bool:
+        """
+        Check if wallpaper auto-rotation is currently active.
+
+        Two cases:
+          - Qtile: awp_rotate.sh's flag + live PID
+          - Non-Qtile: full daemon running (light daemon = no rotation)
+        """
+        # Qtile path: flag + PID file
+        flag = Path("/tmp/awp_rotate")
+        pid_file = Path("/tmp/awp_rotate.pid")
+        if flag.exists() and pid_file.exists():
+            try:
+                pid = int(pid_file.read_text().strip())
+                os.kill(pid, 0)  # raises if PID is dead
+                return True
+            except (ValueError, OSError, ProcessLookupError):
+                return False
+
+        # Non-Qtile path: check rotation mode file
+        mode_file = Path("/dev/shm/awp_rotation_mode")
+        if mode_file.exists():
+            try:
+                return mode_file.read_text().strip() == "full"
+            except Exception:
+                pass
+
+        return False
+
+    def _update_rotation_button(self):
+        """Update the rotation button's style based on current rotation state."""
+        is_on = self._get_rotation_state()
+
+        if is_on:
+            # Lit — rotation is running
+            self.rotate_btn.setStyleSheet("""
+                QPushButton {
+                    font-weight: bold;
+                    font-size: 12px;
+                    background: #6a3d8a;
+                    color: #ddd;
+                    border: none;
+                    border-radius: 8px;
+                    padding: 6px 16px;
+                }
+                QPushButton:hover {
+                    background: #8a5daa;
+                    color: white;
+                }
+                QPushButton:pressed {
+                    background: #4a2d6a;
+                }
+            """)
+            self.rotate_btn.setToolTip("Auto-rotate is ON — click to turn off")
+        else:
+            # Gray — rotation is off
+            self.rotate_btn.setStyleSheet("""
+                QPushButton {
+                    font-weight: bold;
+                    font-size: 12px;
+                    background: #4a4a4a;
+                    color: #ddd;
+                    border: none;
+                    border-radius: 8px;
+                    padding: 6px 16px;
+                }
+                QPushButton:hover {
+                    background: #5a5a5a;
+                    color: white;
+                }
+                QPushButton:pressed {
+                    background: #3a3a3a;
+                }
+            """)
+            self.rotate_btn.setToolTip("Auto-rotate is OFF — click to turn on")
+
     def toggle_rotation(self):
         """Toggle wallpaper rotation via awp_rotate.sh."""
         awp_rotate = os.path.expanduser("~/awp/awp_rotate.sh")
@@ -1583,7 +1669,8 @@ class AWPDashboard(QWidget):
             try:
                 subprocess.run([awp_rotate], check=False)
                 _printer.info("Rotation toggled", backend="dab")
-                #QMessageBox.information(self, "Rotation", "Wallpaper rotation toggled successfully!")
+                # Refresh button after state settles
+                QTimer.singleShot(1500, self._update_rotation_button)
             except Exception as e:
                 _printer.error(f"Failed to toggle rotation: {e}", backend="dab")
                 QMessageBox.warning(self, "Error", f"Failed to toggle rotation: {e}")
@@ -1595,7 +1682,50 @@ class AWPDashboard(QWidget):
 # APPLICATION ENTRY POINT
 # =============================================================================
 
+def _acquire_single_instance_lock(name: str) -> "object":
+    """
+    Acquire an exclusive lock to enforce single-instance behavior.
+
+    Uses fcntl.flock on /dev/shm/awp_{name}.lock. The lock is
+    kernel-managed: released automatically when the process exits
+    (normally or on crash), so no stale-lock handling is needed.
+    The lock file itself persists in /dev/shm (it's an empty marker,
+    0 bytes) and is cleaned up by the logout script's `rm /dev/shm/awp*`.
+
+    If another instance is already running, prints a message to stderr
+    and attempts a desktop notification, then exits with code 0.
+
+    Args:
+        name: Tool name (e.g. "wini", "baker", "bath", "dab", "launcher").
+              Used to derive the lock file path and message text.
+
+    Returns:
+        The open lock file object. Must be kept alive for the process
+        lifetime, or the lock will be released (the file object being
+        garbage-collected releases the flock).
+    """
+
+    lock_path = f"/dev/shm/awp_{name}.lock"
+    lock_file = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (IOError, OSError):
+        title = name.title()
+        msg = f"{title} is already running."
+        print(msg, file=sys.stderr)
+        try:
+            subprocess.run(
+                ["notify-send", title, msg],
+                timeout=2,
+                check=False,
+            )
+        except Exception:
+            pass
+        sys.exit(0)
+    return lock_file
+
 if __name__ == "__main__":
+    lock = _acquire_single_instance_lock("dab")
     app = QApplication([])
     
     from PyQt6.QtGui import QPalette, QColor

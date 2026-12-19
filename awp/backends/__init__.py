@@ -204,9 +204,9 @@ for name in BACKEND_NAMES:
         # Status message with more detail using printer
         if name == "xfce":
             _printer.success(f"{name}{native_status} - xfdesktop or feh (dual-mode)")
-        elif name in ["generic", "openbox_xfce", "qtile_xfce"]:
+        elif name in ["generic", "qtile_xfce"]:
             _printer.success(f"{name}{native_status} - feh only")
-        elif name in ["cinnamon", "gnome", "mate"]:
+        elif name in ["cinnamon", "cinnamon_wayland", "gnome", "mate"]:
             _printer.success(f"{name}{native_status} - native only")
         else:
             _printer.success(f"{name}{native_status}")

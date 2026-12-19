@@ -14,6 +14,70 @@ Each workspace becomes a distinct visual identity — with its own themes, icons
 
 ## 🚀 Key Features
 
+### 🚪 AWP Launcher — The Front Door (V3.18)
+
+**`awp_launcher.py`** is the entry point to the whole AWP toolkit — one window that shows the current state, launches the tools, and controls the daemon.
+
+- **State dashboard:** current preset, desktop environment, daemon status (full/light/bypass), auto-rotation status, and the accent color — all live-updated every 3 seconds
+- **Daemon control:** Start AWP (with a preset picker if none is active), Stop AWP, and Auto-Rotate toggle
+- **Tool launcher:** Wini, Baker, Bath, DAB — each with a Launch button that turns green + disabled while the tool is running, then back to blue when it closes (single-instance-aware via `pgrep`)
+- **Preset Cloner:** inline source/target combos, a "(All valid targets)" option, a live overwrite preview, and a Yes/No confirmation before running `preset_cloner.sh`
+- **Details log:** the last `awp_start.sh` output is captured to `/dev/shm/awp_start.log` (raw, with ANSI codes); the Details button opens it in a scrollable dialog (ANSI codes stripped for readability)
+- **Desktop menu entry:** `awp-launcher.desktop` puts the launcher in the application menu (`~/.local/share/applications/`)
+
+> 💡 **Why a launcher?** AWP has many tools. The launcher is the "click the AWP icon" experience — the one place to see everything and start anything.
+
+### 🏷️ Wallpaper Stamp — Identity on Every Wallpaper
+
+The **stamp** is a small bottom-left block that identifies the workspace and the file: `[logo] WSx / divider / filename`. It comes in two forms — **render-time** (baked into the wallpaper when Wini generates it) and **runtime** (added by `nav.py` to the currently displayed wallpaper on demand).
+
+#### Render modes
+
+Wini's **Render** combo offers four modes. Each produces a distinct filename, so the modes never collide on disk:
+
+| Mode | Filename | Visual |
+|---|---|---|
+| **Logo only** | `{logo}-{bg}-{hue}-{hex}.png` | Brand logo at template position |
+| **Logo + stamp** | `{logo}-stamp-{bg}-{hue}-{hex}.png` | Logo + `WSx` / divider / filename |
+| **Logo + stamp + badge** | `{logo}-stamp-badge-{bg}-{hue}-{hex}.png` | Same, with a dark translucent panel behind |
+| **No logo (clean)** | `{bg}-{hue}-{hex}.png` | Background only |
+
+Embedded backgrounds (`awp-center`, `swirldeb`, `mint`, `gnu-linux`) skip the logo and offer **Embedded** / **Embedded + stamp** / **Embedded + stamp + badge**, with filenames `stamp-{bg}-*` and `stamp-badge-{bg}-*`.
+
+#### Runtime stamp — `nav.py stamp`
+
+The runtime stamp is an on-demand effect, like `sharpen` or `tint`:
+
+### Standard stamp: darkens light accents for readability
+```
+python3 nav.py stamp
+```
+### Badge stamp: full accent color, dark panel behind
+```
+python3 nav.py stamp --badge
+```
+
+The runtime stamp:
+
+- **Preserves the original format** — a JPG wallpaper produces a JPG stamped output, a WebP produces WebP, an AVIF produces AVIF. The output goes to `~/awp/nav_files/` with the original extension intact.
+- **Uses the AWP mark** (`awp-firma` SVG) as the stamp's logo — rendered in the same color as the text
+- **Uses the workspace's `icon_color`** from the INI as the base color
+- **Two modes** — the default darkens light accents (e.g. the yellow `#dcca00` on ws2 becomes a darker yellow), the `--badge` mode keeps the full accent and adds a dark translucent badge behind the stamp
+- **Crisp on every format** — PNG lossless, JPEG q95 + 4:4:4 chroma, WebP lossless, AVIF q95 + `heic:chroma=444`
+
+> 💡 **Why two modes?** A single automatic adjustment can't work for every wallpaper — a bright accent on a bright wallpaper needs darkening, the same accent on a dark wallpaper doesn't. Rather than guess, `nav.py` gives the user two modes: the **default** for wallpapers where the accent reads (or reads after darkening), the **`--badge`** for wallpapers where it doesn't.
+
+### 🔒 Single-Instance Guarantee
+
+Every GUI tool — Wini, Baker, Bath, DAB, and the Launcher — enforces **single-instance behavior** using `fcntl.flock` on a lock file in `/dev/shm/`.
+
+- **How it works:** On startup, each tool acquires an exclusive lock on `/dev/shm/awp_<tool>.lock`. The lock is kernel-managed — it's released automatically when the process exits (normally or on crash), so no stale-lock handling is needed
+- **What happens on a second launch:** the second instance prints "<Tool> is already running" to stderr, sends a `notify-send` notification, and exits with code 0
+- **Empty marker files:** the `.lock` files persist in `/dev/shm/` (0 bytes, harmless); they're cleaned up by the logout script's `rm /dev/shm/awp*`
+- **No conflicts with the CLI:** Wini's CLI mode (`--generate-wallpaper`) is *not* locked — the GUI can be open while the CLI is used (e.g. by Baker, scripts, or the `wini-regen.sh` workflow)
+
+> 💡 **Why this matters:** two open Wini windows editing the same preset, or two Bakers baking the same theme directory, would race and corrupt output. The single-instance lock makes that impossible.
+
 ### 🧙 Wini — Wizard of INI (V3.17)
 
 **Wini** is the new preset creator — a GUI wizard that replaces the old TEMPLATE workflow with a proper tool for building presets from scratch.
@@ -118,85 +182,20 @@ The unified printer system now **auto-detects the calling module** — every log
 - **Regenerate All:** Rebuild ALL themes from the INI file in one operation
 - **Progress Bar:** Visual feedback with dynamic accent color matching
 
-## 🔧 Dashboard Upgrade & Baker Enhancements (V3.14)
+## 🧬 Version History (V3.7 → V3.14)
 
-**DAB now features presets** with a tab-free UI and preset indicator.
+Condensed history — see the version timeline at the bottom for the full V3.x arc.
 
-- **Preset Switching:** Select any preset from `presets/` directly from the dashboard
-- **Tab-Free UI:** Clean single-window design with workspace combo box
-- **Modern Action Buttons:** Color-coded actions matching Baker's style
-- **Preset Indicator:** ✓ mark shows active preset (from `/dev/shm/awp_active_preset`)
-- **HSV Display in Baker:** Better color understanding with Hue/Saturation/Value info
-- **Symlink Cleanup:** Consistent naming across backends
-
-> 💡 **Recommended Workflow:** Use **DAB** for configuration and preset selection, **Baker** for theme generation.
-
-## 🔧 DAB Pure Configurator & New Tools (V3.13)
-
-**DAB is now exclusively a configuration tool** — no baking, no color detection.
-
-- **DAB Pure Configurator:** Handles folders, timing, scaling, and system themes
-- **preset_cloner.sh:** Clone current preset to ALL or specific presets
-- **awp_rotate.sh:** Toggle wallpaper rotation (full ↔ light daemon)
-- **Icon Path Enforcement:** All icons point to `~/awp/logos/` — presets are fully portable
-- **New GTK Preset:** `mint` based on Mint-Y-Dark-Aqua
-- **New SVG Template:** `awp-firma` — AWP signature stroke with transparent background
-
-## 🎨 Preset-Based Themes (V3.12)
-
-**Themes now live inside presets** — each preset is completely self-contained.
-
-- **Themes stored in** `presets/PRESET/themes/` (GTK, Icons, Cursors)
-- **Activation via symlinks** — `awp_start.sh` links to `~/.themes` and `~/.icons`
-- **Clean separation** — Baked themes never conflict with system themes
-- **Portable presets** — Share entire presets with baked themes included
-
-**Benefits:** No cluttering `~/.themes`/`~/.icons`, clean symlink management, portable/shareable presets, surgical updates.
-
-
-## 🧬 Core Engine Evolution (V3.7 - V3.11)
-
-### V3.11 — AWP Baker Launch
-**Baker** debuted as a standalone surgical theme generation tool, introducing:
-- **Color-Driven Design:** Pick any hex → bake GTK + Icons + Cursors in one click
-- **Surgical Precision:** Update ONE workspace at a time — no rebuilding all 8
-- **Multi-Preset Support:** Work with ANY preset (current or not)
-- **SVG Template System:** 9 templates (AWP, Debian, Ubuntu, Mint, KDE, GNOME, Plasma, etc.)
-- **Fool Bake / Regenerate All / Clean Start / Clean Workspace** modes
-
-### V3.10 — Color Engine Evolution
-- **Smart Selection Dimmer:** Global brightness control (`SELECTION_BRIGHTNESS`) ensures white text remains readable with extreme colors
-- **Refactored Color Engine:** Pure color math extracted to `core/utils.py` (hex ↔ HSV conversions, hue shifts)
-- **Standardized Ratios:** All presets use unified `(hue_shift, sat_ratio, val_ratio)` format
-- **Independent Icon Presets:** Each preset has its own `colors` and `family_ratios` definition
-- **Mint Preset Rebuilt:** SVG-based rebuild with original artwork
-- **Sweet-Hollow Preset:** New neon-inspired variant
-- **Per-Preset Color Personalities:** Rich 5-color Mint to minimal 1-color Neon
-
-### V3.9 — Light Daemon Mode
-- `_light` preset suffix for no-rotation operation
-- Same backends, zero code duplication
-- Perfect for laptops or manual wallpaper control
-
-### V3.8 — GTK, Icon & Cursor Preset System
-- **Cursor Preset System:** `oxy` preset based on Oxygen cursors
-- **Multi-Preset Architecture:** Selectable GTK, Icon, and Cursor presets
-- **Dual-Phase Core Modulation:** PNG/SVG modulation preserving native gradients
-- **Dynamic Icon Reconstruction Engine:** RAM workspace (`/dev/shm`) for minimal disk usage
-- **Expanded Preset Library:** mint, slot-multicolor, rami, neon, adwaitaru, breeze, sweet
-- **Unified Icon Registry (`ICON_REGISTRY`):** Single source of truth for all icon metadata
-- **Hybrid PNG/SVG Pipeline:** PNG modulation + SVG direct color replacement
-- **GTK Preset Variants:** breeze, flat-remix, colloid, graphite with XFWM4 support
-- **Window Control Accent Logic:** Adaptive color progression for XFWM4 buttons
-
-### V3.7 — Low-Latency State Bridge & Logic
-- **RAM-Backed Sync:** `/dev/shm/qtile_current_ws` as high-speed "Single Source of Truth"
-- **Zero-Lag Transmutation:** Theme/wallpaper updates trigger instantaneously
-- **"Park" Action:** Manual wallpaper application without cycling
-- **Backend-Driven Logic:** Core actions delegated to specific backends
-- **Unified Qt6/GTK Aesthetics:** Qt6 accent colors sync via `/dev/shm` symlinks
-- **Unified Printer System:** Professional color-coded logs across all components
-- **Genetic Theme & Icon Generation:** "Mom" inheritance (`awp-icon-mom`) for procedural hue-shifting
+| Version | Highlights |
+|---|---|
+| **V3.14** | DAB presets, tab-free UI, HSV display in Baker, symlink cleanup |
+| **V3.13** | DAB pure configurator, `preset_cloner.sh`, `awp_rotate.sh`, icon path enforcement, `mint` GTK preset, `awp-firma` SVG template |
+| **V3.12** | Preset-based themes — self-contained presets with baked themes, symlink activation |
+| **V3.11** | AWP Baker launch — standalone surgical theme generator, SVG templates, multi-preset support, Fool Bake / Regenerate / Clean modes |
+| **V3.10** | Color engine evolution — refactored color math, independent icon presets, SVG-based Mint rebuild, Sweet-Hollow preset, standardized 3-value ratios |
+| **V3.9**  | Light daemon mode — `_light` preset suffix, shared backends, no rotation |
+| **V3.8**  | GTK/Icon/Cursor preset system — `ICON_REGISTRY`, hybrid PNG/SVG pipeline, XDG icon tree, XFWM4 support |
+| **V3.7**  | Low-latency state bridge — RAM-backed `/dev/shm` sync, "park" action, backend-driven logic, unified printer, genetic theme/icon generation |
 
 ### 🚀 Desktop Environment Support
 
@@ -234,7 +233,7 @@ cd ~/awp
 
 ## 🎮 Usage
 
-AWP ships with four tools — Bath, Dab, Baker, and Wini — plus a set of utility scripts.
+AWP ships with five tools — the Launcher, Bath, Dab, Baker, and Wini — plus a set of utility scripts.
 
 ## 🛁 BATH — "A Taste of AWP"
 
@@ -452,23 +451,37 @@ python3 nav.py black
 ```
 python3 nav.py tint
 ```
+### Stamp the current wallpaper with the workspace identity (temporary)
+```
+python3 nav.py stamp
+```
+### Stamp the current wallpaper with a dark badge behind it
+```
+python3 nav.py stamp --badge
+```
 
 ### Recommended Keybindings
 
-- `Super + Right` → Next wallpaper
-- `Super + Left` → Previous wallpaper
-- `Super + Delete` → Delete current wallpaper
-- `Super + s` → Sharpen wallpaper
-- `Super + c` → Colorize wallpaper
-- `Super + b` → Convert wallpaper to black and white
-- `Super + t` → Tint wallpaper with workspace accent
+- `Alt + shift + Right` → Next wallpaper
+- `Alt + shift + Left` → Previous wallpaper
+- `Alt + shift + d` → Delete current wallpaper
+- `Alt + shift + s` → Sharpen wallpaper
+- `Alt + shift + c` → Colorize wallpaper
+- `Alt + shift + b` → Convert wallpaper to black and white
+- `Alt + shift + t` → Tint wallpaper with workspace accent
+- `Alt + shift + x` → Stamp wallpaper
+- `Alt + shift + z` → Stamp wallpaper (badge)
 
 > [!TIP]
-> **Non-Destructive Editing:** Last 4 effects are applied to a temporary copy in the `awp/` folder. The original wallpaper remains untouched. If you love a modified version (e.g., a sharpened or B&W version), you can manually replace the original file in your library with the processed one from the `awp/` directory.
+> **Non-Destructive Editing:** Last 6 effects are applied to a temporary copy in the `awp/` folder. The original wallpaper remains untouched. If you love a modified version (e.g., a sharpened or B&W version), you can manually replace the original file in your library with the processed one from the `awp/` directory.
 >
 > 💡 **Tint is workspace-aware.** Unlike `sharpen`, `color`, and `black` (which transform the image blindly), `tint` reads the current workspace's accent color from `/dev/shm` and colorizes the wallpaper toward it — same hue, same saturation family, preserving original luminance. It's the only effect that changes the mood of the image rather than just how it looks.
+> 💡 **Stamp modes:** `nav.py stamp` darkens light accents for readability, while `nav.py stamp --badge` keeps the full accent color and adds a dark translucent badge behind the stamp. Both preserve the original format (JPG → JPG, WebP → WebP, AVIF → AVIF) and use the AWP mark as the stamp's logo.
 
 ## Screenshots
+
+### AWP Launcher
+![Launcher Main Window](screenshots/launcher_main.png)
 
 ### Wini - Preset Creator
 ![Wini Main Window](screenshots/wini_main.png)
@@ -490,6 +503,7 @@ python3 nav.py tint
 ```
 awp-automated-wallpaper/
 ├── awp/                            # Main Application Directory
+│   ├── awp_launcher.py             # 🚪 AWP Launcher (state dashboard + tools)
 │   ├── bath                        # 🛁 "Taste of AWP" — for newbies baker-themer
 │   ├── baker                       # 🧁 Surgical theme generator
 │   ├── dab                         # 🎛️ AWP Dashboard (presets, workspaces, HUDs)
@@ -538,6 +552,7 @@ awp-automated-wallpaper/
 
 | Version | Date | Key Feature |
 |---------|------|-------------|
+| **V3.18** | Dec 2026 | 🏷️ **Stamps, Badge & Launcher** — Wallpaper stamp feature (render-time `stamp`/`stamp-badge` modes in Wini + runtime `nav.py stamp` / `nav.py stamp --badge`), the new AWP Launcher (state dashboard + tool launcher + preset cloner + details log), single-instance locks for all GUI tools, format-preserving stamp output (JPG/PNG/WebP/AVIF), and a batch of fixes. |
 | **V3.17** | Oct 2026 | 🧙 **Wini Wizard & Wallpaper Engine** — New preset creation GUI (`wini`) replaces the TEMPLATE workflow. Standalone wallpaper module (`core/wallpaper.py`) with CLI mode. Auto-detecting printer labels. `hud_preset` for live previews. Numerous fixes across backends, daemons, and HUDs. |
 | **V3.16** | Aug 2026 | 🎨 **Theme Polishing & Cinnamon Support** — Full Cinnamon desktop theme support with scrollbar consistency. New `mint-relax` GTK preset (based on Mint-Relaxed by Dr-Mccoy, GPLv3). Mint preset deprecated. XFWM4 polishing. Backend fixes for Cinnamon workspace detection. |
 | **V3.15** | Aug 2026 | 🛁 **Bath Launch** — "Taste of AWP" newbie-friendly baker-themer. Live icon previews in Bath and Baker. Color previews in DAB. HUD integration with automatic mount detection and toggle buttons in DAB. Backend enhancements across all DEs. Executables renamed to `baker`, `dab`, `bath`. |
@@ -560,6 +575,20 @@ awp-automated-wallpaper/
 | **V2.1** | Jan 2025 | 🧰 Centralized Utilities |
 
 ## 🔧 Troubleshooting
+
+### Start log
+
+`awp_start.sh` output is captured to `/dev/shm/awp_start.log` when started via the launcher's **Start AWP** button. The launcher's **Details** button opens it in a scrollable dialog — useful when a dependency is missing (e.g. `qt6ct`, `feh`, `rsvg-convert`) and the start fails or warns.
+
+If you run `awp_start.sh` manually, the output goes to the terminal — not to the log.
+
+### Wallpaper stamp not visible?
+
+- **Render-time stamp (Wini):** Check that the Render combo is set to "Logo + stamp" or "Logo + stamp + badge". The filename should contain `-stamp-` or `-stamp-badge-`.
+- **Runtime stamp (`nav.py stamp`):** The stamp is written to `~/awp/nav_files/<original-name>.<ext>`. The original wallpaper in `~/ws/wsN/` is untouched — if you don't see the stamp, you may still be looking at the original. `nav.py park` restores the original.
+- **Stamp too faint on a bright wallpaper?** Use `nav.py stamp --badge` — the dark translucent panel guarantees contrast.
+- **Stamp on a WebP looks blurry?** WebP is saved lossless (no chroma smear). If you still see artifacts, check that the wallpaper isn't being re-encoded by a downstream tool.
+- **Stamp on AVIF looks pixelated?** AVIF is saved at q95 with `heic:chroma=444` (full-resolution chroma — required for colored text). If it's still degraded, your ImageMagick's libheif delegate may be ignoring the flag.
 
 ### Wini not creating wallpapers?
 - Ensure `imagemagick` and `rsvg-convert` are installed: `sudo apt install imagemagick librsvg2-bin`

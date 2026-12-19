@@ -6,6 +6,7 @@ Wizard for INI files - creates new presets with automatic folder structure
 
 import os
 import sys
+import fcntl
 import json
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import List, Optional, Dict
 from PIL import Image, ImageStat
 
+from backends import BACKEND_NAMES
 from core.wallpaper import generate_wallpaper, compute_wallpaper_name
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -26,7 +28,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QGridLayout, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QFont, QPalette, QColor
+from PyQt6.QtGui import QFont, QPalette, QColor, QAction
 from core.constants import (
     AWP_DIR,
     WALLPAPER_SVG_TEMPLATES,
@@ -41,7 +43,7 @@ from core.constants import (
     SHM_ACTIVE_PRESET,
     AWP_CONFIG_RAM,
 )
-from core.runtime import read_raw_accent
+from core.runtime import read_raw_accent, get_preset_from_shm
 from core.printer import get_printer
 _printer = get_printer()
 
@@ -49,20 +51,10 @@ _printer = get_printer()
 # AVAILABLE BACKENDS
 # ============================================================
 
-AVAILABLE_BACKENDS = [
-    "qtile_xfce",
-    "qtile_gnome",
-    "qtile_wayland",
-    "xfce",
-    "cinnamon",
-    "gnome",
-    "mate",
-    "generic",
-]
+AVAILABLE_BACKENDS = sorted(BACKEND_NAMES)
 
 BACKEND_DESCRIPTIONS = {
     "qtile_xfce": "Qtile with XFCE settings daemon (xfsettingsd)",
-    "qtile_gnome": "Qtile with GNOME settings daemon (gsd-xsettings)",
     "qtile_wayland": "Qtile on Wayland (gsd-xsettings)",
     "xfce": "XFCE desktop environment",
     "cinnamon": "Cinnamon desktop environment",
@@ -320,6 +312,21 @@ def detect_workspace_count() -> int:
     
     # Fallback
     return 8
+
+# ============================================================
+# SHUFFLE — COLOUR DISTANCE HELPERS
+# ------------------------------------------------------------
+# These four functions (lab, color_distance, hue_deg, hue_gap)
+# are pure colour math — they don't know about shuffle policy.
+# They live here for now because the shuffle is their only
+# consumer. If a second consumer appears (e.g. baker wanting to
+# compare theme accents), move them to core.utils alongside the
+# other colour helpers.
+#
+# The shuffle-specific policy (MIN_COLOR_DISTANCE, COLOR_L_WEIGHT,
+# the family/tier structure, the constraint solver) stays here
+# regardless — that's not general-purpose colour math.
+# ============================================================
 
 # ============================================================
 # SHUFFLE FUNCTION
@@ -598,7 +605,7 @@ class PresetCreatorWorker(QThread):
     
     def __init__(self, preset_name, backend, os_name, session_type, workspace_count,
                  shuffle_enabled=False, wallpaper_style=None, shuffle_plan=None,
-                 source_workspaces=None):
+                 source_workspaces=None, render_mode=None):
         super().__init__()
         self.preset_name = preset_name
         self.backend = backend
@@ -609,6 +616,7 @@ class PresetCreatorWorker(QThread):
         self.wallpaper_style = wallpaper_style or DEFAULT_WALLPAPER_TEMPLATE
         self.shuffle_plan = shuffle_plan
         self.source_workspaces = source_workspaces
+        self.render_mode = render_mode
         self.awp_dir = Path.home() / "awp"
         self.presets_dir = self.awp_dir / "presets"
         self.ws_source_dir = self.awp_dir / "ws"
@@ -817,8 +825,18 @@ class PresetCreatorWorker(QThread):
                     color = config.get(section, 'icon_color')
                     wallpaper_dir = preset_dir / "wallpapers" / f"ws{i}"
                     output_path = wallpaper_dir / f"wallpaper{i}.png"
-                    
-                    if generate_wallpaper(self.wallpaper_style, color, output_path):
+
+                    # Build per-workspace render kwargs based on mode
+                    gen_kwargs = {}
+                    if self.render_mode in ("stamp", "stamp-badge"):
+                        gen_kwargs["stamp"] = {
+                            "ws_label": f"WS{i}",
+                            "badge": self.render_mode == "stamp-badge",
+                        }
+                    elif self.render_mode == "clean":
+                        gen_kwargs["skip_logo"] = True
+
+                    if generate_wallpaper(self.wallpaper_style, color, output_path, **gen_kwargs):
                         generated_count += 1
                         self.progress.emit(70 + i * 3, f"Generated wallpaper for ws{i}")
                     else:
@@ -879,7 +897,7 @@ class WiniGUI(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("🧙 Wini - Wizard of INI")
-        self.setFixedSize(560, 800)
+        self.setFixedSize(560, 880)
         
         self.awp_dir = Path.home() / "awp"
         self.presets_dir = self.awp_dir / "presets"
@@ -907,7 +925,7 @@ class WiniGUI(QMainWindow):
         layout.setContentsMargins(30, 20, 30, 20)
         
         # Header
-        header = QLabel("<h1 style='color: #ddd; font-weight: 300; font-size: 24px;'>🧙 Wini - Wizard of INI</h1>")
+        header = QLabel("<h1 style='color: #ddd; font-weight: 300; font-size: 24px;'>⚡ Wini - Wizard of INI</h1>")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -923,10 +941,10 @@ class WiniGUI(QMainWindow):
         detect_layout.setContentsMargins(15, 10, 15, 10)
         
         detect_info = QLabel(
-            f"🖥️  Desktop: {self.detected_de}\n\n"
-            f"🔄  Session: {self.detected_session}\n\n"
-            f"💿  OS: {self.detected_os}\n\n"
-            f"📊  Workspaces: {self.detected_ws}"
+            f"Desktop: {self.detected_de}\n\n"
+            f"Session: {self.detected_session}\n\n"
+            f"OS: {self.detected_os}\n\n"
+            f"Workspaces: {self.detected_ws}"
         )
         detect_info.setStyleSheet("color: #bbb; font-size: 12px;")
         detect_layout.addWidget(detect_info)
@@ -1018,17 +1036,32 @@ class WiniGUI(QMainWindow):
         self.bg_combo.setToolTip("Select Wallpaper background")
         config_layout.addWidget(self.bg_combo, 4, 1)
 
-        # ─── Row 5: Logo ───
-        config_layout.addWidget(QLabel("Logo:"), 5, 0)
+        # ─── Row 5: Render mode ───
+        config_layout.addWidget(QLabel("Render:"), 5, 0)
+        self.render_combo = QComboBox()
+        self.render_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.render_combo.setFixedHeight(28)
+        self.render_combo.setToolTip(
+            "How to compose the wallpaper:\n"
+            "  Logo only            — brand logo, no ws stamp\n"
+            "  Logo + stamp         — brand logo extended with WSx / filename\n"
+            "  Logo + stamp + badge — same, with a dark panel behind the stamp\n"
+            "  No logo              — clean background only"
+        )
+        self.render_combo.currentIndexChanged.connect(self.on_style_changed)
+        config_layout.addWidget(self.render_combo, 5, 1)
+
+        # ─── Row 6: Logo ───
+        config_layout.addWidget(QLabel("Logo:"), 6, 0)
         self.logo_combo = QComboBox()
         self.logo_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.logo_combo.setFixedHeight(28)
         self.logo_combo.setToolTip("Logo overlaid on the selected background")
         self.logo_combo.currentIndexChanged.connect(self.on_style_changed)
-        config_layout.addWidget(self.logo_combo, 5, 1)
+        config_layout.addWidget(self.logo_combo, 6, 1)
 
-        # ─── Row 6: Style preview (read-only label) ───
-        config_layout.addWidget(QLabel("Pattern:"), 6, 0)
+        # ─── Row 7: Style preview (read-only label) ───
+        config_layout.addWidget(QLabel("Pattern:"), 7, 0)
         self.style_preview = QLabel("→ awp-center-334-b7004f.png")
         self.style_preview.setStyleSheet(f"""
             QLabel {{
@@ -1047,12 +1080,12 @@ class WiniGUI(QMainWindow):
             "Format: <prefix>-<hue>-<hex>.png\n"
             "Each workspace gets its own hue/hex from its color."
         )
-        config_layout.addWidget(self.style_preview, 6, 1)
+        config_layout.addWidget(self.style_preview, 7, 1)
 
         # ═══════════════════════════════════════════════════════════════
-        # Row 7: Preset name (prefix + OS suffix)
+        # Row 8: Preset name (prefix + OS suffix)
         # ═══════════════════════════════════════════════════════════════
-        config_layout.addWidget(QLabel("Preset Name:"), 7, 0)
+        config_layout.addWidget(QLabel("Preset Name:"), 8, 0)
         
         name_container = QWidget()
         name_layout = QHBoxLayout(name_container)
@@ -1087,12 +1120,12 @@ class WiniGUI(QMainWindow):
         self.suffix_label.setMinimumWidth(80)
         name_layout.addWidget(self.suffix_label, 2)
         
-        config_layout.addWidget(name_container, 7, 1)
+        config_layout.addWidget(name_container, 8, 1)
 
-        # Row 8: Info about folders
-        info_label = QLabel("📁 Wallpaper folders will be created and assigned automatically\n  to each workspace inside the preset")
+        # Row 9: Info about folders
+        info_label = QLabel("Wallpaper folders will be created and assigned automatically\nto each workspace inside the preset")
         info_label.setStyleSheet("color: #888; font-size: 11px; font-style: italic;")
-        config_layout.addWidget(info_label, 8, 0, 1, 2)
+        config_layout.addWidget(info_label, 9, 0, 1, 2)
         
         config_group.setLayout(config_layout)
         layout.addWidget(config_group)
@@ -1135,7 +1168,7 @@ class WiniGUI(QMainWindow):
         """)
         self.create_btn.clicked.connect(self.create_preset)
         self.create_btn.setToolTip(
-            "🧙 Create the preset\n"
+            "Create the preset\n"
             "Generates the INI file and wallpaper folders\n"
             "based on the current configuration"
         )
@@ -1174,7 +1207,7 @@ class WiniGUI(QMainWindow):
         """)
         self.shuffle_btn.toggled.connect(self.on_shuffle_toggled)
         self.shuffle_btn.setToolTip(
-            "🎲 Shuffle mode\n"
+            "Shuffle mode\n"
             "Randomizes colors, themes, icons and wallpaper settings\n"
             "for all workspaces in the preset"
         )
@@ -1213,7 +1246,7 @@ class WiniGUI(QMainWindow):
         """)
         self.ini_btn.toggled.connect(self.on_ini_toggled)
         self.ini_btn.setToolTip(
-            "📁 Use INI\n"
+            "Use INI\n"
             "Source workspace data from the active preset's INI\n"
             "instead of the hardcoded templates.\n"
             "Mutually exclusive with Shuffle."
@@ -1224,7 +1257,7 @@ class WiniGUI(QMainWindow):
         if not self.active_preset:
             self.ini_btn.setEnabled(False)
             self.ini_btn.setToolTip(
-                "📁 Use INI\n"
+                "Use INI\n"
                 "No active preset found.\n"
                 "Start AWP or select a preset to enable this option."
             )
@@ -1295,6 +1328,43 @@ class WiniGUI(QMainWindow):
         btn_layout.addStretch()
         layout.addLayout(btn_layout)
         
+        # --- Shortcuts hint ---
+        hint = QLabel(
+            "Ctrl+Return (W I N I)  |  Ctrl+Shift+S (Shuffle)  |  Ctrl+I (Use INI)\n"
+            "Ctrl+H (HUD)  |  Ctrl+Q ( Quit)"
+        )
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: #555; font-size: 10px;")
+        layout.addWidget(hint)
+        
+        # --- Keyboard Shortcuts ---
+        # QAction + addAction() so shortcuts fire at window level,
+        # independent of button focus/state (matches Baker's pattern).
+        quit_action = QAction("Quit", self)
+        quit_action.setShortcut("Ctrl+Q")
+        quit_action.triggered.connect(self.close)
+        self.addAction(quit_action)
+        
+        create_action = QAction("Create", self)
+        create_action.setShortcut("Ctrl+Return")
+        create_action.triggered.connect(self.create_preset)
+        self.addAction(create_action)
+        
+        shuffle_action = QAction("Shuffle", self)
+        shuffle_action.setShortcut("Ctrl+Shift+S")
+        shuffle_action.triggered.connect(self.shuffle_btn.toggle)
+        self.addAction(shuffle_action)
+        
+        ini_action = QAction("Use INI", self)
+        ini_action.setShortcut("Ctrl+I")
+        ini_action.triggered.connect(self.ini_btn.toggle)
+        self.addAction(ini_action)
+        
+        hud_action = QAction("HUD", self)
+        hud_action.setShortcut("Ctrl+H")
+        hud_action.triggered.connect(self.hud_btn.toggle)
+        self.addAction(hud_action)
+        
         # Initialize logo list based on the current background selection
         self.on_style_changed()
         
@@ -1321,6 +1391,7 @@ class WiniGUI(QMainWindow):
             "source": source,
             "shuffle": self.shuffle_btn.isChecked(),
             "style_id": self.get_selected_style_id(),
+            "mode": self.get_render_mode(),
             "pending_shuffle": self.pending_shuffle,
             "ini_colors": ini_colors,
         }
@@ -1404,14 +1475,7 @@ class WiniGUI(QMainWindow):
         Return the name of the currently active AWP preset, or None if no
         preset is active (fresh install, daemon not running, etc.).
         """
-        try:
-            with open(SHM_ACTIVE_PRESET, "r") as f:
-                name = f.read().strip()
-                if name:
-                    return name
-        except (FileNotFoundError, OSError):
-            pass
-        return None
+        return get_preset_from_shm() or None
     
     def _load_active_ini_data(self):
         """
@@ -1704,69 +1768,81 @@ class WiniGUI(QMainWindow):
             self.suffix_label.setText(f"-{os_name}")
         
     def on_style_changed(self):
-        """Update the logo list when background changes, and update the preview."""
+        """
+        Rebuild Logo and Render combos when the background changes,
+        then update the preview.
+
+        Logo combo: real logo choices for logo bgs, disabled for embedded bgs.
+        Render combo: 3 modes for logo bgs (Logo only / Logo + stamp / No logo),
+                     2 modes for embedded bgs (Embedded / Embedded + stamp).
+        """
         bg_id = self.bg_combo.currentData()
-        
-        # Rebuild logo list to only show logos that work with this background
+        bg_data = BACKGROUNDS.get(bg_id, {})
+
+        # ── Rebuild Logo combo ──
         self.logo_combo.blockSignals(True)
         current_logo = self.logo_combo.currentData()
         self.logo_combo.clear()
-        
-        # Sort logos alphabetically
-        for logo_id in sorted(LOGO_POSITIONS.keys()):
-            if bg_id in LOGO_POSITIONS[logo_id]:
-                self.logo_combo.addItem(logo_id, logo_id)
-        
-        # Try to keep the previously selected logo if still valid
-        if current_logo:
-            idx = self.logo_combo.findData(current_logo)
-            if idx >= 0:
-                self.logo_combo.setCurrentIndex(idx)
-        
+
+        if bg_data.get("no_logo"):
+            # Embedded background — no external logo to pick.
+            self.logo_combo.addItem("(embedded — none)", "__embedded__")
+        else:
+            for logo_id in sorted(LOGO_POSITIONS.keys()):
+                if bg_id in LOGO_POSITIONS[logo_id]:
+                    self.logo_combo.addItem(logo_id, logo_id)
+
+            # Preserve the previously selected logo if still valid
+            if current_logo and current_logo != "__embedded__":
+                idx = self.logo_combo.findData(current_logo)
+                if idx >= 0:
+                    self.logo_combo.setCurrentIndex(idx)
+
         self.logo_combo.blockSignals(False)
-        
+
+        # ── Rebuild Render combo ──
+        self.render_combo.blockSignals(True)
+        current_render = self.render_combo.currentData()
+        self.render_combo.clear()
+
+        if bg_data.get("no_logo"):
+            self.render_combo.addItem("Embedded", None)
+            self.render_combo.addItem("Embedded + stamp", "stamp")
+            self.render_combo.addItem("Embedded + stamp + badge", "stamp-badge")
+        else:
+            self.render_combo.addItem("Logo only", None)
+            self.render_combo.addItem("Logo + stamp", "stamp")
+            self.render_combo.addItem("Logo + stamp + badge", "stamp-badge")
+            self.render_combo.addItem("No logo (clean)", "clean")
+
+        # Preserve the previously selected render mode if valid
+        if current_render is not None:
+            idx = self.render_combo.findData(current_render)
+            if idx >= 0:
+                self.render_combo.setCurrentIndex(idx)
+
+        self.render_combo.blockSignals(False)
+
+        # NEW: sync enabled states
+        self._update_control_states()
+
         # Update preview
         self.update_style_preview()
 
     def update_style_preview(self):
         """Update the style preview label with the current combination."""
         bg_id = self.bg_combo.currentData()
-        logo_id = self.logo_combo.currentData()
-        
+        logo_id = self.logo_combo.currentData() or ""
+
         if not bg_id:
             self.style_preview.setText("Select a background")
             return
-        
-        raw_accent = read_raw_accent()  # ← use raw, not derived
+
+        raw_accent = read_raw_accent()
         bg_data = BACKGROUNDS.get(bg_id, {})
-        
-        if bg_data.get("no_logo"):
-            style_id = bg_id
-        elif logo_id:
-            style_id = f"{logo_id}-{bg_id}"
-        else:
-            self.style_preview.setText("Select a logo")
-            return
-        
-        if style_id in WALLPAPER_SVG_TEMPLATES:
-            sample_filename = compute_wallpaper_name("#b7004f", style_id)
-            self.style_preview.setText(f"→ {sample_filename}")
-            self.style_preview.setStyleSheet(f"""
-                QLabel {{
-                    background: transparent;
-                    color: {raw_accent};
-                    border: none;
-                    padding: 4px 1px;
-                    font-size: 12px;
-                    font-weight: bold;
-                }}
-            """)
-            self.style_preview.setToolTip(
-                "Resulting wallpaper filenames will follow this pattern.\n"
-                "Format: <prefix>-<hue>-<hex>.png\n"
-                "Each workspace gets its own hue/hex from its color."
-            )
-        else:
+
+        style_id = self.get_selected_style_id()
+        if style_id not in WALLPAPER_SVG_TEMPLATES:
             self.style_preview.setText(f"→ {style_id} (unavailable)")
             self.style_preview.setStyleSheet("""
                 QLabel {
@@ -1778,24 +1854,89 @@ class WiniGUI(QMainWindow):
                     font-weight: bold;
                 }
             """)
+            return
+
+        mode = self.get_render_mode()
+        sample_filename = compute_wallpaper_name("#b7004f", style_id, mode=mode)
+        self.style_preview.setText(f"→ {sample_filename}")
+        self.style_preview.setStyleSheet(f"""
+            QLabel {{
+                background: transparent;
+                color: {raw_accent};
+                border: none;
+                padding: 4px 1px;
+                font-size: 12px;
+                font-weight: bold;
+            }}
+        """)
+        self.style_preview.setToolTip(
+            "Resulting wallpaper filenames will follow this pattern.\n"
+            "Format: <prefix>-<hue>-<hex>.png\n"
+            "Each workspace gets its own hue/hex from its color."
+        )
 
     def get_selected_style_id(self) -> str:
-        """Get the currently selected wallpaper style ID (e.g., 'awp-firma-cave')."""
+        """
+        Get the currently selected wallpaper *template* ID (e.g., 'awp-firma-cave').
+
+        The Logo combo holds either a real logo_id ("awp-firma") or
+        "__embedded__" for embedded bgs. Render mode is read separately
+        by get_render_mode() — no suffix stripping needed.
+        """
         bg_id = self.bg_combo.currentData()
         logo_id = self.logo_combo.currentData()
-        
+
         if not bg_id:
             return DEFAULT_WALLPAPER_TEMPLATE
-        
+
         bg_data = BACKGROUNDS.get(bg_id, {})
         if bg_data.get("no_logo"):
             return bg_id
-        
-        if not logo_id:
+
+        if not logo_id or logo_id == "__embedded__":
+            # Fallback: pick the first available logo for this bg
+            for lid in sorted(LOGO_POSITIONS.keys()):
+                if bg_id in LOGO_POSITIONS[lid]:
+                    return f"{lid}-{bg_id}"
             return DEFAULT_WALLPAPER_TEMPLATE
-        
+
         return f"{logo_id}-{bg_id}"
 
+    def get_render_mode(self) -> str | None:
+        """
+        Return the current render mode from the Render combo.
+
+        None    → logo mode (or embedded, no stamp)
+        "stamp" → logo + stamp (or embedded + stamp)
+        "clean" → no logo, no stamp
+        """
+        return self.render_combo.currentData()
+
+    def _update_control_states(self):
+        """
+        Enable/disable combos based on current selections.
+        Logo is disabled when:
+          - the background is embedded (no logo to pick), OR
+          - the render mode is "No logo" (clean)
+        """
+        bg_id = self.bg_combo.currentData()
+        bg_data = BACKGROUNDS.get(bg_id, {})
+        render_mode = self.get_render_mode()
+
+        if bg_data.get("no_logo"):
+            self.logo_combo.setEnabled(False)
+            self.logo_combo.setToolTip(
+                "No external logo — this background has its own embedded design"
+            )
+        elif render_mode == "clean":
+            self.logo_combo.setEnabled(False)
+            self.logo_combo.setToolTip(
+                "Logo is ignored when render mode is 'No logo'"
+            )
+        else:
+            self.logo_combo.setEnabled(True)
+            self.logo_combo.setToolTip("Logo overlaid on the selected background")    
+    
     def _connect_hud_refresh(self):
         """Trigger a HUD re-render whenever a setting that affects preview changes."""
         if not getattr(self, 'hud_window', None):
@@ -1845,6 +1986,11 @@ class WiniGUI(QMainWindow):
     
     def create_preset(self):
         """Create the preset."""
+        # Guard against re-entry: the QAction shortcut is always active,
+        # but the button is disabled while a worker is running.
+        if not self.create_btn.isEnabled():
+            return
+        
         backend = self.backend_combo.currentData()
         os_name = self.os_combo.currentText().strip().lower()
         session_type = self.session_combo.currentText()
@@ -1910,7 +2056,6 @@ class WiniGUI(QMainWindow):
                 return
         
         self.create_btn.setEnabled(False)
-        self.create_btn.setText("⏳ Creating...")
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
         self.statusBar().showMessage("Creating preset...")
@@ -1928,6 +2073,7 @@ class WiniGUI(QMainWindow):
             shuffle_enabled, wallpaper_style=wallpaper_style,
             shuffle_plan=self.pending_shuffle,
             source_workspaces=source_workspaces,
+            render_mode=self.get_render_mode(),
         )
         self.worker.progress.connect(self.update_progress)
         self.worker.finished.connect(self.creation_finished)
@@ -1941,7 +2087,7 @@ class WiniGUI(QMainWindow):
     def creation_finished(self, success: bool, message: str):
         self.progress_bar.setVisible(False)
         self.create_btn.setEnabled(True)
-        self.create_btn.setText("🧙 Create Preset")
+        self.create_btn.setText("W I N I")
         
         # Reset shuffle button state after creation
         if self.shuffle_btn.isChecked():
@@ -1974,8 +2120,51 @@ class WiniGUI(QMainWindow):
             self.statusBar().showMessage("Creation failed!")
             QMessageBox.critical(self, "Error", message)
 
+def _acquire_single_instance_lock(name: str) -> "object":
+    """
+    Acquire an exclusive lock to enforce single-instance behavior.
+
+    Uses fcntl.flock on /dev/shm/awp_{name}.lock. The lock is
+    kernel-managed: released automatically when the process exits
+    (normally or on crash), so no stale-lock handling is needed.
+    The lock file itself persists in /dev/shm (it's an empty marker,
+    0 bytes) and is cleaned up by the logout script's `rm /dev/shm/awp*`.
+
+    If another instance is already running, prints a message to stderr
+    and attempts a desktop notification, then exits with code 0.
+
+    Args:
+        name: Tool name (e.g. "wini", "baker", "bath", "dab", "launcher").
+              Used to derive the lock file path and message text.
+
+    Returns:
+        The open lock file object. Must be kept alive for the process
+        lifetime, or the lock will be released (the file object being
+        garbage-collected releases the flock).
+    """
+
+    lock_path = f"/dev/shm/awp_{name}.lock"
+    lock_file = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (IOError, OSError):
+        title = name.title()
+        msg = f"{title} is already running."
+        print(msg, file=sys.stderr)
+        try:
+            subprocess.run(
+                ["notify-send", title, msg],
+                timeout=2,
+                check=False,
+            )
+        except Exception:
+            pass
+        sys.exit(0)
+    return lock_file
+
 def run_gui() -> int:
     """Launch the GUI wizard. Returns a process exit code."""
+    lock = _acquire_single_instance_lock("wini")
     app = QApplication(sys.argv)
 
     palette = QPalette()
@@ -2079,6 +2268,32 @@ def parse_args():
         ),
     )
 
+    # ─── Render mode ───
+    parser.add_argument(
+        "--render-mode",
+        choices=["logo", "stamp", "stamp-badge", "clean"],
+        default=None,
+        help=(
+            "Render mode for the wallpaper:\n"
+            "  logo        — brand logo composited at template position (default)\n"
+            "  stamp       — brand logo + WSx / divider / filename block at bottom-left\n"
+            "  stamp-badge — same as stamp, with a dark panel behind\n"
+            "  clean       — background only, no logo, no stamp\n"
+            "Defaults to logo when omitted (pre-stamp behavior)."
+        ),
+    )
+
+    # ─── Workspace number (for stamp label) ───
+    parser.add_argument(
+        "--ws",
+        type=int,
+        default=None,
+        help=(
+            "Workspace number (1-8). Required when --render-mode is 'stamp' "
+            "(used for the WSx label in the stamp block)."
+        ),
+    )
+
     return parser.parse_args()
 
 
@@ -2139,9 +2354,29 @@ def run_cli(args) -> int:
     template_id = resolve_template_id(args.template, args.bg, args.logo)
     output_path = Path(args.output)
 
-    ok = generate_wallpaper(template_id, args.color, output_path)
+    # ─── Build render kwargs from --render-mode / --ws ───
+    stamp = None
+    skip_logo = False
+    if args.render_mode in ("stamp", "stamp-badge"):
+        if not args.ws:
+            print(f"wini: error: --render-mode {args.render_mode} requires --ws N",
+                  file=sys.stderr)
+            return 1
+        stamp = {
+            "ws_label": f"WS{args.ws}",
+            "badge": args.render_mode == "stamp-badge",
+        }
+    elif args.render_mode == "clean":
+        skip_logo = True
+    # args.render_mode is None or "logo" → default logo mode, no kwargs
+
+    ok = generate_wallpaper(
+        template_id, args.color, output_path,
+        stamp=stamp, skip_logo=skip_logo,
+    )
     if ok:
-        print(f"wini: generated wallpaper ({template_id}, {args.color})")
+        print(f"wini: generated wallpaper ({template_id}, {args.color}, "
+              f"mode={args.render_mode or 'logo'})")
         return 0
     else:
         print(f"wini: failed to generate wallpaper", file=sys.stderr)

@@ -97,7 +97,7 @@ class PresetPreviewHUD(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QBrush(QColor(0, 0, 0, 190)))
+        painter.setBrush(QBrush(QColor(0, 0, 0, 205)))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(self.rect(), 15, 15)
 
